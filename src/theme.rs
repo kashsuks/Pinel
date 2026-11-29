@@ -241,14 +241,6 @@ impl Default for ThemeColors {
 }
 
 impl ThemeColors {
-    /// Builds a theme from a `theme.lua` palette.
-    ///
-    /// A value that isn't a valid `#RRGGBB` / `#RRGGBBAA` colour falls back to
-    /// the default palette's colour for that key instead of panicking.
-    pub fn from_lua_theme(lua: &crate::config::theme_manager::ThemeColors) -> Self {
-        Self::from_palette("Custom", &Palette::from_lua(lua))
-    }
-
     /// Derives every token from a palette, so a theme only has to pick its
     /// raw colours.
     pub fn from_palette(name: &str, p: &Palette) -> Self {
@@ -362,56 +354,180 @@ pub struct Palette {
     pub yellow: Color,
     /// Green: strings, success.
     pub green: Color,
-    /// Teal.
-    pub teal: Color,
-    /// Sky.
-    pub sky: Color,
     /// Blue: functions, info, selection.
     pub blue: Color,
     /// Purple: keywords, the main accent.
     pub purple: Color,
-    /// Pink.
-    pub pink: Color,
     /// Lavender: properties.
     pub lavender: Color,
 }
 
-impl Palette {
-    /// Reads a `theme.lua` palette. Its Catppuccin-style keys map onto the
-    /// generic slots (`base` → `bg2`, `mauve` → `purple`, …). Invalid values
-    /// fall back to the default palette.
-    pub fn from_lua(lua: &crate::config::theme_manager::ThemeColors) -> Self {
-        let defaults = crate::config::theme_manager::ThemeColors::default();
-        let p = |value: &str, fallback: &str| -> Color {
-            parse_hex_color(value)
-                .or_else(|_| parse_hex_color(fallback))
-                .unwrap_or(Color::BLACK)
-        };
+/// Palette slot names, as used in theme files.
+pub const PALETTE_SLOTS: &[&str] = &[
+    "bg0", "bg1", "bg2", "bg3", "bg4", "bg5", "fg0", "fg1", "fg2", "fg3", "fg4", "fg5", "red",
+    "orange", "yellow", "green", "blue", "purple", "lavender",
+];
+
+/// Catppuccin-style keys from older `theme.lua` files that Pinel never used.
+/// They're accepted and ignored so old files load without warnings.
+const IGNORED_LEGACY_KEYS: &[&str] = &[
+    "teal",
+    "sky",
+    "pink",
+    "rosewater",
+    "flamingo",
+    "maroon",
+    "sapphire",
+];
+
+/// Older Catppuccin-style keys that still map onto palette slots.
+const LEGACY_PALETTE_KEYS: &[&str] = &[
+    "crust", "mantle", "base", "surface0", "surface1", "surface2", "text", "subtext1", "subtext0",
+    "overlay2", "overlay1", "overlay0", "peach", "mauve",
+];
+
+/// The palette slot an older Catppuccin-style `theme.lua` key maps onto,
+/// e.g. `base` → `bg2`, `mauve` → `purple`.
+pub fn legacy_palette_slot(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "crust" => "bg0",
+        "mantle" => "bg1",
+        "base" => "bg2",
+        "surface0" => "bg3",
+        "surface1" => "bg4",
+        "surface2" => "bg5",
+        "text" => "fg0",
+        "subtext1" => "fg1",
+        "subtext0" => "fg2",
+        "overlay2" => "fg3",
+        "overlay1" => "fg4",
+        "overlay0" => "fg5",
+        "peach" => "orange",
+        "mauve" => "purple",
+        _ => return None,
+    })
+}
+
+impl Default for Palette {
+    /// Catppuccin Mocha, the palette `theme.lua` starts from.
+    fn default() -> Self {
         Self {
-            bg0: p(&lua.crust, &defaults.crust),
-            bg1: p(&lua.mantle, &defaults.mantle),
-            bg2: p(&lua.base, &defaults.base),
-            bg3: p(&lua.surface0, &defaults.surface0),
-            bg4: p(&lua.surface1, &defaults.surface1),
-            bg5: p(&lua.surface2, &defaults.surface2),
-            fg0: p(&lua.text, &defaults.text),
-            fg1: p(&lua.subtext1, &defaults.subtext1),
-            fg2: p(&lua.subtext0, &defaults.subtext0),
-            fg3: p(&lua.overlay2, &defaults.overlay2),
-            fg4: p(&lua.overlay1, &defaults.overlay1),
-            fg5: p(&lua.overlay0, &defaults.overlay0),
-            red: p(&lua.red, &defaults.red),
-            orange: p(&lua.peach, &defaults.peach),
-            yellow: p(&lua.yellow, &defaults.yellow),
-            green: p(&lua.green, &defaults.green),
-            teal: p(&lua.teal, &defaults.teal),
-            sky: p(&lua.sky, &defaults.sky),
-            blue: p(&lua.blue, &defaults.blue),
-            purple: p(&lua.mauve, &defaults.mauve),
-            pink: p(&lua.pink, &defaults.pink),
-            lavender: p(&lua.lavender, &defaults.lavender),
+            bg0: Color::from_rgb8(0x11, 0x11, 0x1b),
+            bg1: Color::from_rgb8(0x18, 0x18, 0x25),
+            bg2: Color::from_rgb8(0x1e, 0x1e, 0x2e),
+            bg3: Color::from_rgb8(0x31, 0x32, 0x44),
+            bg4: Color::from_rgb8(0x45, 0x47, 0x5a),
+            bg5: Color::from_rgb8(0x58, 0x5b, 0x70),
+            fg0: Color::from_rgb8(0xcd, 0xd6, 0xf4),
+            fg1: Color::from_rgb8(0xba, 0xc2, 0xde),
+            fg2: Color::from_rgb8(0xa6, 0xad, 0xc8),
+            fg3: Color::from_rgb8(0x93, 0x99, 0xb2),
+            fg4: Color::from_rgb8(0x7f, 0x84, 0x9c),
+            fg5: Color::from_rgb8(0x6c, 0x70, 0x86),
+            red: Color::from_rgb8(0xf3, 0x8b, 0xa8),
+            orange: Color::from_rgb8(0xfa, 0xb3, 0x87),
+            yellow: Color::from_rgb8(0xf9, 0xe2, 0xaf),
+            green: Color::from_rgb8(0xa6, 0xe3, 0xa1),
+            blue: Color::from_rgb8(0x89, 0xb4, 0xfa),
+            purple: Color::from_rgb8(0xcb, 0xa6, 0xf7),
+            lavender: Color::from_rgb8(0xb4, 0xbe, 0xfe),
         }
     }
+}
+
+impl Palette {
+    /// The field for slot `name` (see [`PALETTE_SLOTS`]).
+    pub fn slot_mut(&mut self, name: &str) -> Option<&mut Color> {
+        Some(match name {
+            "bg0" => &mut self.bg0,
+            "bg1" => &mut self.bg1,
+            "bg2" => &mut self.bg2,
+            "bg3" => &mut self.bg3,
+            "bg4" => &mut self.bg4,
+            "bg5" => &mut self.bg5,
+            "fg0" => &mut self.fg0,
+            "fg1" => &mut self.fg1,
+            "fg2" => &mut self.fg2,
+            "fg3" => &mut self.fg3,
+            "fg4" => &mut self.fg4,
+            "fg5" => &mut self.fg5,
+            "red" => &mut self.red,
+            "orange" => &mut self.orange,
+            "yellow" => &mut self.yellow,
+            "green" => &mut self.green,
+            "blue" => &mut self.blue,
+            "purple" => &mut self.purple,
+            "lavender" => &mut self.lavender,
+            _ => return None,
+        })
+    }
+}
+
+/// Builds a theme named `name` from theme-file entries.
+///
+/// Each key is either a palette slot ([`PALETTE_SLOTS`], or an older
+/// Catppuccin-style key such as `base` or `mauve`), which every token is
+/// derived from, or a token name ([`TOKENS`]), which overrides one colour
+/// afterwards. Returns the theme plus a message for every entry that was
+/// ignored; ignored entries keep their default.
+pub fn theme_from_entries(name: &str, entries: &[(String, String)]) -> (ThemeColors, Vec<String>) {
+    let mut palette = Palette::default();
+    let mut overrides: Vec<(&str, Color)> = Vec::new();
+    let mut problems = Vec::new();
+
+    for (key, value) in entries {
+        let key = key.as_str();
+        if IGNORED_LEGACY_KEYS.contains(&key) {
+            continue;
+        }
+        let slot = PALETTE_SLOTS
+            .iter()
+            .copied()
+            .find(|s| *s == key)
+            .or_else(|| legacy_palette_slot(key));
+        let is_token = TOKENS.iter().any(|t| t.name == key) || legacy_token_name(key).is_some();
+        if slot.is_none() && !is_token {
+            problems.push(match closest_theme_key(key) {
+                Some(guess) => format!("unknown colour `{key}` (did you mean `{guess}`?)"),
+                None => format!("unknown colour `{key}`"),
+            });
+            continue;
+        }
+
+        let color = match parse_hex_color(value) {
+            Ok(color) => color,
+            Err(err) => {
+                problems.push(format!("`{key}`: {err}"));
+                continue;
+            },
+        };
+
+        match slot.and_then(|slot| palette.slot_mut(slot)) {
+            Some(target) => *target = color,
+            None => overrides.push((key, color)),
+        }
+    }
+
+    let mut theme = ThemeColors::from_palette(name, &palette);
+    for (key, color) in overrides {
+        if let Err(err) = theme.set_named_color(key, color) {
+            problems.push(err);
+        }
+    }
+    (theme, problems)
+}
+
+/// The palette slot or token name closest to `name`, for "did you mean".
+fn closest_theme_key(name: &str) -> Option<&'static str> {
+    TOKENS
+        .iter()
+        .map(|t| t.name)
+        .chain(PALETTE_SLOTS.iter().copied())
+        .chain(LEGACY_PALETTE_KEYS.iter().copied())
+        .map(|n| (edit_distance(name, n), n))
+        .filter(|(d, _)| *d <= 3)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
 }
 
 pub static THEME: Lazy<RwLock<ThemeColors>> = Lazy::new(|| RwLock::new(ThemeColors::default()));
@@ -607,19 +723,30 @@ pub fn closest_token(name: &str) -> Option<&'static str> {
         .map(|(_, n)| n)
 }
 
-/// Levenshtein distance between `a` and `b`, by characters.
+/// Edit distance between `a` and `b`, by characters: insertions, deletions,
+/// substitutions and swaps of two neighbouring characters each count as one
+/// (optimal string alignment distance).
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != *cb);
-            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        prev = cur;
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// The token an older `set_color` name refers to, e.g. `bg_primary` →
@@ -1571,20 +1698,23 @@ mod tests {
         Ok(())
     }
 
+    fn entries(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
     #[test]
-    fn test_from_lua_theme_malformed_colours_fall_back_to_defaults() {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let defaults = ThemeColors::from_lua_theme(&LuaTheme::default());
-        let broken = LuaTheme {
-            base: "#fff".to_string(),
-            mantle: "".to_string(),
-            text: "aé123".to_string(),
-            blue: "not a colour".to_string(),
-            ..LuaTheme::default()
-        };
-
-        let theme = ThemeColors::from_lua_theme(&broken);
+    fn test_theme_from_entries_malformed_colours_fall_back_to_defaults() {
+        let defaults = ThemeColors::from_palette("Custom", &Palette::default());
+        let (theme, problems) = theme_from_entries(
+            "Custom",
+            &entries(&[
+                ("base", "#fff"),
+                ("mantle", ""),
+                ("text", "aé123"),
+                ("blue", "nope"),
+            ]),
+        );
+        assert_eq!(problems.len(), 4, "{problems:?}");
         assert_eq!(theme.bg_editor, defaults.bg_editor);
         assert_eq!(theme.bg_primary, defaults.bg_primary);
         assert_eq!(theme.text_primary, defaults.text_primary);
@@ -1592,16 +1722,78 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lua_theme_valid_colour_is_used() -> Result<(), String> {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let lua = LuaTheme {
-            base: "#102030".to_string(),
-            ..LuaTheme::default()
-        };
-        let theme = ThemeColors::from_lua_theme(&lua);
-        assert_eq!(theme.bg_editor, parse_hex_color("#102030")?);
+    fn test_theme_from_entries_legacy_and_slot_names_agree() -> Result<(), String> {
+        let (legacy, p1) = theme_from_entries("A", &entries(&[("base", "#102030")]));
+        let (slot, p2) = theme_from_entries("A", &entries(&[("bg2", "#102030")]));
+        assert!(p1.is_empty() && p2.is_empty());
+        assert_eq!(legacy.bg_editor, parse_hex_color("#102030")?);
+        assert_eq!(legacy.bg_editor, slot.bg_editor);
         Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_token_overrides_win_over_palette() -> Result<(), String> {
+        let (theme, problems) = theme_from_entries(
+            "A",
+            &entries(&[("tab.active.background", "#ff0000"), ("bg3", "#00ff00")]),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.bg_tab_active, parse_hex_color("#ff0000")?);
+        // bg3 still reaches the tokens that weren't overridden.
+        assert_eq!(theme.bg_drag_handle, parse_hex_color("#00ff00")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_syntax_token_rebuilds_highlighting() -> Result<(), String> {
+        let (theme, problems) = theme_from_entries("A", &entries(&[("syntax.string", "#ff0000")]));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.syntax.string, parse_hex_color("#ff0000")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_ignores_unused_legacy_keys_silently() {
+        let (_, problems) = theme_from_entries(
+            "A",
+            &entries(&[("teal", "#123456"), ("flamingo", "#123456")]),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn test_theme_from_entries_unknown_key_suggests() {
+        let (_, problems) = theme_from_entries("A", &entries(&[("purpel", "#123456")]));
+        assert_eq!(
+            problems,
+            vec!["unknown colour `purpel` (did you mean `purple`?)".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_palette_default_matches_from_palette_default_theme() {
+        let (theme, problems) = theme_from_entries("Custom", &[]);
+        assert!(problems.is_empty());
+        let expected = ThemeColors::from_palette("Custom", &Palette::default());
+        assert_eq!(theme.bg_editor, expected.bg_editor);
+        assert_eq!(theme.syntax, expected.syntax);
+    }
+
+    #[test]
+    fn test_palette_slot_mut_covers_every_slot() {
+        let mut palette = Palette::default();
+        for slot in PALETTE_SLOTS {
+            assert!(palette.slot_mut(slot).is_some(), "{slot}");
+        }
+    }
+
+    #[test]
+    fn test_legacy_palette_slot_targets_exist() {
+        let mut palette = Palette::default();
+        for key in LEGACY_PALETTE_KEYS {
+            let slot = legacy_palette_slot(key).unwrap_or("missing");
+            assert!(palette.slot_mut(slot).is_some(), "{key} -> {slot}");
+        }
     }
 
     #[test]
@@ -1650,6 +1842,7 @@ mod tests {
         assert_eq!(edit_distance("abc", "abd"), 1);
         assert_eq!(edit_distance("abc", ""), 3);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("bsae", "base"), 1);
     }
 
     #[test]
@@ -1719,11 +1912,11 @@ mod tests {
 
     #[test]
     fn test_from_palette_uses_palette_slots() -> Result<(), String> {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let mut palette = Palette::from_lua(&LuaTheme::default());
-        palette.purple = parse_hex_color("#ff00ff")?;
-        palette.bg2 = parse_hex_color("#010203")?;
+        let palette = Palette {
+            purple: parse_hex_color("#ff00ff")?,
+            bg2: parse_hex_color("#010203")?,
+            ..Palette::default()
+        };
         let theme = ThemeColors::from_palette("Test", &palette);
         assert_eq!(theme.syntax.keyword, palette.purple);
         assert_eq!(theme.accent, palette.purple);
