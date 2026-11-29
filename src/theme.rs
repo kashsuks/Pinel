@@ -379,37 +379,37 @@ impl Default for ThemeColors {
 }
 
 impl ThemeColors {
+    /// Builds a theme from a `theme.lua` palette.
+    ///
+    /// A value that isn't a valid `#RRGGBB` / `#RRGGBBAA` colour falls back to
+    /// the default palette's colour for that key instead of panicking.
     pub fn from_lua_theme(lua: &crate::config::theme_manager::ThemeColors) -> Self {
-        let p = |hex: &str| -> Color {
-            let hex = hex.trim_start_matches('#');
-            let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0) as f32 / 255.0;
-            let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(0) as f32 / 255.0;
-            let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(0) as f32 / 255.0;
-            Color::from_rgb(r, g, b)
+        let defaults = crate::config::theme_manager::ThemeColors::default();
+        let p = |value: &str, fallback: &str| -> Color {
+            parse_hex_color(value)
+                .or_else(|_| parse_hex_color(fallback))
+                .unwrap_or(Color::BLACK)
         };
 
-        let surface0 = p(&lua.surface0);
-        let surface1 = p(&lua.surface1);
-        let surface2 = p(&lua.surface2);
-        let base = p(&lua.base);
-        let mantle = p(&lua.mantle);
-        let crust = p(&lua.crust);
-        let text_c = p(&lua.text);
-        let sub1 = p(&lua.subtext1);
-        let sub0 = p(&lua.subtext0);
-        let ov2 = p(&lua.overlay2);
-        let ov1 = p(&lua.overlay1);
-        let ov0 = p(&lua.overlay0);
-        let blue_c = p(&lua.blue);
-        let purple_c = p(&lua.mauve);
-        let green_c = p(&lua.green);
-        let yellow_c = p(&lua.yellow);
-        let red_c = p(&lua.red);
-        let orange_c = p(&lua.peach);
-        let _teal_c = p(&lua.teal);
-        let _sky_c = p(&lua.sky);
-        let _pink_c = p(&lua.pink);
-        let lav_c = p(&lua.lavender);
+        let surface0 = p(&lua.surface0, &defaults.surface0);
+        let surface1 = p(&lua.surface1, &defaults.surface1);
+        let surface2 = p(&lua.surface2, &defaults.surface2);
+        let base = p(&lua.base, &defaults.base);
+        let mantle = p(&lua.mantle, &defaults.mantle);
+        let crust = p(&lua.crust, &defaults.crust);
+        let text_c = p(&lua.text, &defaults.text);
+        let sub1 = p(&lua.subtext1, &defaults.subtext1);
+        let sub0 = p(&lua.subtext0, &defaults.subtext0);
+        let ov2 = p(&lua.overlay2, &defaults.overlay2);
+        let ov1 = p(&lua.overlay1, &defaults.overlay1);
+        let ov0 = p(&lua.overlay0, &defaults.overlay0);
+        let blue_c = p(&lua.blue, &defaults.blue);
+        let purple_c = p(&lua.mauve, &defaults.mauve);
+        let green_c = p(&lua.green, &defaults.green);
+        let yellow_c = p(&lua.yellow, &defaults.yellow);
+        let red_c = p(&lua.red, &defaults.red);
+        let orange_c = p(&lua.peach, &defaults.peach);
+        let lav_c = p(&lua.lavender, &defaults.lavender);
 
         let syn = build_syntax_theme(
             "Custom", text_c, base, text_c, surface0, ov2, purple_c, blue_c, yellow_c, green_c,
@@ -483,8 +483,15 @@ pub fn iced_theme(colors: &ThemeColors) -> iced::Theme {
     )
 }
 
+/// Parses `#RRGGBB` or `#RRGGBBAA` (the `#` is optional) into a colour.
 pub fn parse_hex_color(input: &str) -> Result<Color, String> {
     let hex = input.trim().trim_start_matches('#');
+
+    // The digits are sliced by byte offset below, so anything non-ASCII
+    // would split a character and panic.
+    if !hex.is_ascii() {
+        return Err(format!("invalid color: {input}"));
+    }
 
     match hex.len() {
         6 => {
@@ -1366,6 +1373,60 @@ mod tests {
         let err = check_builtin_theme_name("Nrod").err().unwrap_or_default();
         assert!(err.contains("\"Nrod\""), "{err}");
         assert!(err.contains("Nord"), "{err}");
+
+    fn test_parse_hex_color_rejects_non_ascii_without_panicking() {
+        // 6 bytes long, but byte 2 falls inside the 'é'.
+        assert!(parse_hex_color("aé123").is_err());
+        assert!(parse_hex_color("#ééé").is_err());
+    }
+
+    #[test]
+    fn test_parse_hex_color_rejects_short_and_invalid_values() {
+        assert!(parse_hex_color("#fff").is_err());
+        assert!(parse_hex_color("").is_err());
+        assert!(parse_hex_color("#gggggg").is_err());
+    }
+
+    #[test]
+    fn test_parse_hex_color_accepts_rgb_and_rgba() -> Result<(), String> {
+        assert_eq!(parse_hex_color("#ff0000")?, Color::from_rgb8(255, 0, 0));
+        assert_eq!(parse_hex_color("00ff00")?, Color::from_rgb8(0, 255, 0));
+        let c = parse_hex_color("#0000ff80")?;
+        assert!((c.a - 128.0 / 255.0).abs() < 1e-6);
+        Ok(())
+    }
+
+    #[test]
+    fn test_from_lua_theme_malformed_colours_fall_back_to_defaults() {
+        use crate::config::theme_manager::ThemeColors as LuaTheme;
+
+        let defaults = ThemeColors::from_lua_theme(&LuaTheme::default());
+        let broken = LuaTheme {
+            base: "#fff".to_string(),
+            mantle: "".to_string(),
+            text: "aé123".to_string(),
+            blue: "not a colour".to_string(),
+            ..LuaTheme::default()
+        };
+
+        let theme = ThemeColors::from_lua_theme(&broken);
+        assert_eq!(theme.bg_editor, defaults.bg_editor);
+        assert_eq!(theme.bg_primary, defaults.bg_primary);
+        assert_eq!(theme.text_primary, defaults.text_primary);
+        assert_eq!(theme.selection, defaults.selection);
+    }
+
+    #[test]
+    fn test_from_lua_theme_valid_colour_is_used() -> Result<(), String> {
+        use crate::config::theme_manager::ThemeColors as LuaTheme;
+
+        let lua = LuaTheme {
+            base: "#102030".to_string(),
+            ..LuaTheme::default()
+        };
+        let theme = ThemeColors::from_lua_theme(&lua);
+        assert_eq!(theme.bg_editor, parse_hex_color("#102030")?);
+        Ok(())
     }
 
     #[test]
