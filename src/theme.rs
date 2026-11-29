@@ -571,6 +571,18 @@ pub const BUILTIN_THEMES: &[&str] = &[
     "Ayu Dark",
 ];
 
+/// `Ok` if `name` is a built-in theme, otherwise an error that lists them.
+pub fn check_builtin_theme_name(name: &str) -> Result<(), String> {
+    if BUILTIN_THEMES.contains(&name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "unknown built-in theme \"{name}\" (available: {})",
+            BUILTIN_THEMES.join(", ")
+        ))
+    }
+}
+
 /// Returns the palette for the built-in theme `name`, falling back to Pinel
 /// Blueberry Dark for unknown names.
 pub fn builtin_theme(name: &str) -> ThemeColors {
@@ -1340,6 +1352,20 @@ mod tests {
                 "built-in theme {name:?} fell back to Pinel Blueberry Dark"
             );
         }
+    }
+
+    #[test]
+    fn test_check_builtin_theme_name_accepts_every_builtin() {
+        for name in BUILTIN_THEMES {
+            assert!(check_builtin_theme_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_check_builtin_theme_name_rejects_typo() {
+        let err = check_builtin_theme_name("Nrod").err().unwrap_or_default();
+        assert!(err.contains("\"Nrod\""), "{err}");
+        assert!(err.contains("Nord"), "{err}");
     }
 
     #[test]

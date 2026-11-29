@@ -129,56 +129,85 @@ return {{
     }
 
     pub fn from_lua(content: &str) -> Result<Self, String> {
-        let mut theme = Self::default();
+        Ok(Self::parse_lua(content).0)
+    }
 
-        for line in content.lines() {
-            let line = line.trim();
+    /// Parses `theme.lua`, returning the palette plus a warning for every
+    /// line that was ignored: unknown keys, invalid colours and lines that
+    /// aren't `key = "value"`. Warnings are prefixed with `theme.lua:<line>:`.
+    pub fn parse_lua(content: &str) -> (Self, Vec<String>) {
+        let mut theme = Self::default();
+        let mut warnings = Vec::new();
+
+        for (index, raw_line) in content.lines().enumerate() {
+            let line_no = index + 1;
+            let line = raw_line.trim();
             if line.is_empty() || line.starts_with("--") || line == "return {" || line == "}" {
                 continue;
             }
 
-            if let Some((key, value)) = line.split_once('=') {
-                let key = key.trim();
-                let value = value
-                    .trim()
-                    .trim_end_matches(',')
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .to_string();
+            let Some((key, value)) = line.split_once('=') else {
+                warnings.push(format!(
+                    "theme.lua:{line_no}: expected `key = \"#RRGGBB\"`, got `{line}`"
+                ));
+                continue;
+            };
 
-                match key {
-                    "rosewater" => theme.rosewater = value,
-                    "flamingo" => theme.flamingo = value,
-                    "pink" => theme.pink = value,
-                    "mauve" => theme.mauve = value,
-                    "red" => theme.red = value,
-                    "maroon" => theme.maroon = value,
-                    "peach" => theme.peach = value,
-                    "yellow" => theme.yellow = value,
-                    "green" => theme.green = value,
-                    "teal" => theme.teal = value,
-                    "sky" => theme.sky = value,
-                    "sapphire" => theme.sapphire = value,
-                    "blue" => theme.blue = value,
-                    "lavender" => theme.lavender = value,
-                    "text" => theme.text = value,
-                    "subtext1" => theme.subtext1 = value,
-                    "subtext0" => theme.subtext0 = value,
-                    "overlay2" => theme.overlay2 = value,
-                    "overlay1" => theme.overlay1 = value,
-                    "overlay0" => theme.overlay0 = value,
-                    "surface2" => theme.surface2 = value,
-                    "surface1" => theme.surface1 = value,
-                    "surface0" => theme.surface0 = value,
-                    "base" => theme.base = value,
-                    "mantle" => theme.mantle = value,
-                    "crust" => theme.crust = value,
-                    _ => {},
-                }
+            let key = key.trim();
+            let value = value
+                .trim()
+                .trim_end_matches(',')
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string();
+
+            let Some(slot) = theme.slot_mut(key) else {
+                warnings.push(format!("theme.lua:{line_no}: unknown colour `{key}`"));
+                continue;
+            };
+
+            if let Err(err) = crate::theme::parse_hex_color(&value) {
+                warnings.push(format!("theme.lua:{line_no}: `{key}`: {err}"));
+                continue;
             }
+
+            *slot = value;
         }
 
-        Ok(theme)
+        (theme, warnings)
+    }
+
+    /// The field for palette key `key`, or `None` if there is no such key.
+    fn slot_mut(&mut self, key: &str) -> Option<&mut String> {
+        Some(match key {
+            "rosewater" => &mut self.rosewater,
+            "flamingo" => &mut self.flamingo,
+            "pink" => &mut self.pink,
+            "mauve" => &mut self.mauve,
+            "red" => &mut self.red,
+            "maroon" => &mut self.maroon,
+            "peach" => &mut self.peach,
+            "yellow" => &mut self.yellow,
+            "green" => &mut self.green,
+            "teal" => &mut self.teal,
+            "sky" => &mut self.sky,
+            "sapphire" => &mut self.sapphire,
+            "blue" => &mut self.blue,
+            "lavender" => &mut self.lavender,
+            "text" => &mut self.text,
+            "subtext1" => &mut self.subtext1,
+            "subtext0" => &mut self.subtext0,
+            "overlay2" => &mut self.overlay2,
+            "overlay1" => &mut self.overlay1,
+            "overlay0" => &mut self.overlay0,
+            "surface2" => &mut self.surface2,
+            "surface1" => &mut self.surface1,
+            "surface0" => &mut self.surface0,
+            "base" => &mut self.base,
+            "mantle" => &mut self.mantle,
+            "crust" => &mut self.crust,
+            _ => return None,
+        })
     }
 }
 
@@ -192,11 +221,23 @@ pub fn get_theme_path() -> PathBuf {
 }
 
 pub fn load_theme() -> ThemeColors {
+    load_theme_with_warnings().0
+}
+
+/// Loads `theme.lua` like [`load_theme`], also returning anything the user
+/// should be told about: lines that were ignored, or a file that couldn't be
+/// read. A missing file is not a warning; it just means the default palette.
+pub fn load_theme_with_warnings() -> (ThemeColors, Vec<String>) {
     let path = get_theme_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        ThemeColors::from_lua(&content).unwrap_or_default()
-    } else {
-        ThemeColors::default()
+    match fs::read_to_string(&path) {
+        Ok(content) => ThemeColors::parse_lua(&content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            (ThemeColors::default(), Vec::new())
+        },
+        Err(err) => (
+            ThemeColors::default(),
+            vec![format!("couldn't read {}: {err}", path.display())],
+        ),
     }
 }
 
@@ -258,6 +299,45 @@ mod tests {
         "##;
         let theme = ThemeColors::from_lua(content).unwrap();
         assert_eq!(theme.teal, "#123456");
+    }
+
+    #[test]
+    fn test_parse_lua_reports_unknown_keys_with_line_numbers() {
+        let content = "return {\n    bsae = \"#000000\",\n    teal = \"#123456\",\n}\n";
+        let (theme, warnings) = ThemeColors::parse_lua(content);
+        assert_eq!(theme.teal, "#123456");
+        assert_eq!(
+            warnings,
+            vec!["theme.lua:2: unknown colour `bsae`".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_parse_lua_invalid_colour_keeps_default_and_warns() {
+        let content = "return {\n    base = \"#fff\",\n}\n";
+        let (theme, warnings) = ThemeColors::parse_lua(content);
+        assert_eq!(theme.base, ThemeColors::default().base);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].starts_with("theme.lua:2: `base`:"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn test_parse_lua_unreadable_line_warns() {
+        let (_, warnings) = ThemeColors::parse_lua("return { base \"#000000\" }");
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].starts_with("theme.lua:1: expected"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn test_parse_lua_valid_file_has_no_warnings() {
+        let (_, warnings) = ThemeColors::parse_lua(&ThemeColors::default().to_lua());
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]

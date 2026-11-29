@@ -27,10 +27,23 @@ pub fn startup_script_path() -> PathBuf {
 }
 
 pub fn load_startup_script() -> StartupScriptLoad {
-    let path = startup_script_path();
+    load_script_from(startup_script_path())
+}
 
+/// Reads and runs the script at `path`. A missing file gives no commands and
+/// no error.
+fn load_script_from(path: PathBuf) -> StartupScriptLoad {
     let source = match fs::read_to_string(&path) {
         Ok(source) => source,
+        // No init.lua is the normal case, not an error.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return StartupScriptLoad {
+                path,
+                source: None,
+                commands: Vec::new(),
+                error: None,
+            };
+        },
         Err(err) => {
             return StartupScriptLoad {
                 path,
@@ -129,4 +142,42 @@ pub fn eval_script(source: &str) -> Result<Vec<EditorCommand>, String> {
 
     let queued_commands = commands.lock().unwrap_or_else(|e| e.into_inner()).clone();
     Ok(queued_commands)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_script_from_missing_file_is_not_an_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let load = load_script_from(dir.path().join("init.lua"));
+        assert!(load.error.is_none());
+        assert!(load.source.is_none());
+        assert!(load.commands.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_script_from_syntax_error_is_reported() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("init.lua");
+        fs::write(&path, "pinel.theme.use_builtin(")?;
+        let load = load_script_from(path);
+        assert!(load.error.is_some());
+        assert!(load.commands.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_eval_script_queues_commands_in_order() -> Result<(), String> {
+        let commands = eval_script(
+            r##"pinel.theme.use_builtin("Nord")
+               pinel.theme.set_color("bg_primary", "#000000")"##,
+        )?;
+        assert_eq!(commands.len(), 2);
+        assert!(matches!(&commands[0], EditorCommand::UseBuiltinTheme(n) if n == "Nord"));
+        Ok(())
+    }
 }
