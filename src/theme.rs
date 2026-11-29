@@ -105,6 +105,14 @@ pub struct SyntaxColors {
     pub operator: Color,
     /// Punctuation and braces.
     pub punctuation: Color,
+    /// Text that no scope rule colours.
+    pub foreground: Color,
+    /// Background the highlighter assumes, e.g. for previews and finders.
+    pub background: Color,
+    /// Caret colour the highlighter reports.
+    pub caret: Color,
+    /// Current-line highlight the highlighter reports.
+    pub line_highlight: Color,
 }
 
 /// The complete set of colours the UI is drawn with.
@@ -256,8 +264,12 @@ impl ThemeColors {
             property: p.lavender,
             operator: p.red,
             punctuation: p.fg5,
+            foreground: p.fg0,
+            background: p.bg2,
+            caret: p.fg0,
+            line_highlight: p.bg3,
         };
-        let syn = build_syntax_theme(name, p.fg0, p.bg2, p.fg0, p.bg3, &syntax);
+        let syn = build_syntax_theme(name, &syntax);
         let blue = p.blue;
 
         Self {
@@ -302,16 +314,10 @@ impl ThemeColors {
         }
     }
 
-    /// Rebuilds `syntax_theme` after `syntax` changed, keeping its name and
-    /// editor-level settings (background, caret, line highlight).
+    /// Rebuilds `syntax_theme` after `syntax` changed, keeping its name.
     pub fn rebuild_syntax_theme(&mut self) {
-        let fg = self
-            .syntax_theme
-            .settings
-            .foreground
-            .map(|c| Color::from_rgba8(c.r, c.g, c.b, c.a as f32 / 255.0))
-            .unwrap_or(self.text_primary);
-        self.syntax_theme.scopes = syntax_scopes(&self.syntax, fg);
+        let name = self.syntax_theme.name.clone().unwrap_or_default();
+        self.syntax_theme = build_syntax_theme(&name, &self.syntax);
     }
 }
 
@@ -710,6 +716,10 @@ theme_tokens! {
     "syntax.property" => syntax.property: "Properties, members, namespaces",
     "syntax.operator" => syntax.operator: "Operators, lifetimes, invalid code",
     "syntax.punctuation" => syntax.punctuation: "Punctuation and braces",
+    "syntax.foreground" => syntax.foreground: "Code text that no other syntax colour covers",
+    "syntax.background" => syntax.background: "Background behind highlighted code in previews and finders",
+    "syntax.caret" => syntax.caret: "Caret colour in highlighted previews",
+    "syntax.line_highlight" => syntax.line_highlight: "Current-line highlight in highlighted previews",
 }
 
 /// The token name closest to `name` by edit distance, if any is close enough
@@ -900,8 +910,12 @@ fn pinel_blueberry_dark() -> ThemeColors {
         property: blue,
         operator: cyan,
         punctuation: text_dim,
+        foreground: fg,
+        background: bg,
+        caret: fg,
+        line_highlight: bg_surface,
     };
-    let syn = build_syntax_theme("Pinel Blueberry Dark", fg, bg, fg, bg_surface, &syntax);
+    let syn = build_syntax_theme("Pinel Blueberry Dark", &syntax);
 
     ThemeColors {
         bg_primary: bg_raised,
@@ -989,8 +1003,12 @@ fn pinel_blueberry_light() -> ThemeColors {
         property: blue,
         operator: cyan,
         punctuation: text_dim,
+        foreground: fg,
+        background: bg,
+        caret: fg,
+        line_highlight: bg_surface,
     };
-    let syn = build_syntax_theme("Pinel Blueberry Light", fg, bg, fg, bg_surface, &syntax);
+    let syn = build_syntax_theme("Pinel Blueberry Light", &syntax);
 
     ThemeColors {
         bg_primary: bg_raised,
@@ -1072,8 +1090,12 @@ fn catppuccin_mocha() -> ThemeColors {
         property: lavender,
         operator: sky,
         punctuation: overlay2,
+        foreground: text,
+        background: base,
+        caret: rosewater,
+        line_highlight: surface0,
     };
-    let syn = build_syntax_theme("Catppuccin Mocha", text, base, rosewater, surface0, &syntax);
+    let syn = build_syntax_theme("Catppuccin Mocha", &syntax);
 
     ThemeColors {
         bg_primary: mantle,
@@ -1149,8 +1171,12 @@ fn gruvbox_dark() -> ThemeColors {
         property: blue,
         operator: aqua,
         punctuation: fg3,
+        foreground: fg1,
+        background: bg0,
+        caret: fg0,
+        line_highlight: bg1,
     };
-    let syn = build_syntax_theme("Gruvbox", fg1, bg0, fg0, bg1, &syntax);
+    let syn = build_syntax_theme("Gruvbox", &syntax);
 
     ThemeColors {
         bg_primary: bg1,
@@ -1223,8 +1249,12 @@ fn github_dark() -> ThemeColors {
         property: blue,
         operator: red,
         punctuation: fg3,
+        foreground: fg1,
+        background: bg,
+        caret: fg,
+        line_highlight: bg2,
     };
-    let syn = build_syntax_theme("GitHub Dark", fg1, bg, fg, bg2, &syntax);
+    let syn = build_syntax_theme("GitHub Dark", &syntax);
 
     ThemeColors {
         bg_primary: bg2,
@@ -1298,8 +1328,12 @@ fn nord() -> ThemeColors {
         property: frost3,
         operator: frost2,
         punctuation: polar3,
+        foreground: snow0,
+        background: polar0,
+        caret: snow1,
+        line_highlight: polar1,
     };
-    let syn = build_syntax_theme("Nord", snow0, polar0, snow1, polar1, &syntax);
+    let syn = build_syntax_theme("Nord", &syntax);
 
     ThemeColors {
         bg_primary: polar1,
@@ -1375,8 +1409,12 @@ fn tokyonight() -> ThemeColors {
         property: cyan,
         operator: red,
         punctuation: comment,
+        foreground: fg,
+        background: bg,
+        caret: fg,
+        line_highlight: bg1,
     };
-    let syn = build_syntax_theme("TokyoNight", fg, bg, fg, bg1, &syntax);
+    let syn = build_syntax_theme("TokyoNight", &syntax);
 
     ThemeColors {
         bg_primary: bg1,
@@ -1448,8 +1486,12 @@ fn ayu_dark() -> ThemeColors {
         property: yellow,
         operator: red,
         punctuation: comment,
+        foreground: fg,
+        background: bg,
+        caret: fg,
+        line_highlight: bg2,
     };
-    let syn = build_syntax_theme("Ayu Dark", fg, bg, fg, bg2, &syntax);
+    let syn = build_syntax_theme("Ayu Dark", &syntax);
 
     ThemeColors {
         bg_primary: bg2,
@@ -1596,14 +1638,8 @@ fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
     ]
 }
 
-fn build_syntax_theme(
-    name: &str,
-    fg: Color,
-    bg: Color,
-    caret: Color,
-    line_hl: Color,
-    syntax: &SyntaxColors,
-) -> SynTheme {
+fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
+    let fg = syntax.foreground;
     let scopes = syntax_scopes(syntax, fg);
 
     SynTheme {
@@ -1611,9 +1647,9 @@ fn build_syntax_theme(
         author: None,
         settings: ThemeSettings {
             foreground: Some(to_syn(fg)),
-            background: Some(to_syn(bg)),
-            caret: Some(to_syn(caret)),
-            line_highlight: Some(to_syn(line_hl)),
+            background: Some(to_syn(syntax.background)),
+            caret: Some(to_syn(syntax.caret)),
+            line_highlight: Some(to_syn(syntax.line_highlight)),
             selection: Some(SynColor {
                 r: (fg.r * 255.0) as u8,
                 g: (fg.g * 255.0) as u8,
