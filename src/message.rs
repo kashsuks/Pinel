@@ -37,6 +37,9 @@ pub enum Message {
     FileTreeContextMenuClose,
     FileTreeNewFile,
     FileTreeNewFolder,
+    /// Create a folder (`true`) or file (`false`) in the project root, from
+    /// the file tree header.
+    FileTreeNewInRoot(bool),
     FileTreeRenameStart,
     FileTreeRenameInputChanged(String),
     FileTreeRenameSubmit,

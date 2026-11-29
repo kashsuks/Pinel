@@ -10,6 +10,14 @@
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue.svg"></a>
 </p>
 
+<p align="center">
+  <img alt="Editing a Rust file in Pinel" src="DOCS/images/editor.png" width="800" />
+</p>
+
+<p align="center">
+  <img alt="Fuzzy file finder" src="DOCS/images/file-finder.png" width="800" />
+</p>
+
 ## Install
 
 ```bash
