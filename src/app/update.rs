@@ -2853,6 +2853,10 @@ impl App {
             Message::SettingsNavigate(section) => {
                 if section == "__toggle_theme_dropdown__" {
                     self.theme_dropdown_open = !self.theme_dropdown_open;
+                    if self.theme_dropdown_open {
+                        // Pick up themes added to ~/.config/pinel/themes since startup.
+                        self.theme_names = crate::config::theme_manager::available_theme_names();
+                    }
                 } else {
                     if section == "providers" {
                         self.refresh_providers_key_input();
@@ -2981,7 +2985,17 @@ impl App {
                 iced::Task::none()
             },
             Message::SettingsSelectTheme(name) => {
-                let new_theme = crate::theme::builtin_theme(&name);
+                let Some((new_theme, warnings)) =
+                    crate::config::theme_manager::load_named_theme(&name)
+                else {
+                    self.notification = Some(Notification::error(format!(
+                        "theme \"{name}\" wasn't found"
+                    )));
+                    self.theme_dropdown_open = false;
+                    return iced::Task::none();
+                };
+                self.notification =
+                    crate::app::config_problems_message(&warnings).map(Notification::error);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = name.clone();

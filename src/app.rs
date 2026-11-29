@@ -356,6 +356,8 @@ pub struct App {
     editor_preferences: EditorPreferences,
     active_theme_name: String,
     theme_dropdown_open: bool,
+    /// Theme names for the Settings picker, refreshed when it opens.
+    theme_names: Vec<String>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -425,28 +427,25 @@ impl Default for App {
         let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
             let name = &editor_preferences.theme_name;
-            if name == crate::config::theme_manager::CUSTOM_THEME_NAME {
-                let (t, warnings) = crate::config::theme_manager::load_theme_with_warnings();
-                crate::theme::set_theme(t);
-                startup_problems.extend(warnings);
-                name.clone()
-            } else if name == "default" || name.is_empty() {
+            if name == "default" || name.is_empty() {
                 // 'default' or empty → Pinel Blueberry Dark
                 let t = crate::theme::pinel_blueberry_dark_theme();
                 crate::theme::set_theme(t);
                 "Pinel Blueberry Dark".to_string()
+            } else if let Some((t, warnings)) = crate::config::theme_manager::load_named_theme(name)
+            {
+                // Built-in, user theme from ~/.config/pinel/themes, or theme.lua
+                crate::theme::set_theme(t);
+                startup_problems.extend(warnings);
+                name.clone()
             } else {
-                let found = crate::theme::BUILTIN_THEMES.iter().find(|&&t| t == name.as_str());
-                if let Some(&theme_name) = found {
-                    let t = crate::theme::builtin_theme(theme_name);
-                    crate::theme::set_theme(t);
-                    theme_name.to_string()
-                } else {
-                    // Unknown theme name → fall back to Blueberry Dark
-                    let t = crate::theme::builtin_theme("Pinel Blueberry Dark");
-                    crate::theme::set_theme(t);
-                    "Pinel Blueberry Dark".to_string()
-                }
+                // Unknown theme name (e.g. a deleted user theme) → Blueberry Dark
+                startup_problems.push(format!(
+                    "theme \"{name}\" wasn't found, so Pinel Blueberry Dark is used instead"
+                ));
+                let t = crate::theme::builtin_theme("Pinel Blueberry Dark");
+                crate::theme::set_theme(t);
+                "Pinel Blueberry Dark".to_string()
             }
         };
 
@@ -595,6 +594,7 @@ impl Default for App {
             editor_preferences,
             active_theme_name,
             theme_dropdown_open: false,
+            theme_names: crate::config::theme_manager::available_theme_names(),
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
