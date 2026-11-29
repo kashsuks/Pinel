@@ -2927,6 +2927,37 @@ impl App {
                 self.apply_show_whitespace_to_tabs();
                 iced::Task::none()
             },
+            Message::SettingsToggleFollowSystemAppearance => {
+                self.editor_preferences.follow_system_appearance =
+                    !self.editor_preferences.follow_system_appearance;
+                self.theme_dropdown_open = false;
+                let _ = prefs::save_preferences(&self.editor_preferences);
+                if self.editor_preferences.follow_system_appearance {
+                    iced::system::theme().map(Message::SystemAppearanceChanged)
+                } else {
+                    // Back to the single chosen theme.
+                    let name = self.editor_preferences.theme_name.clone();
+                    self.apply_named_theme(&name);
+                    iced::Task::none()
+                }
+            },
+            Message::SettingsSelectLightTheme(name) => {
+                self.editor_preferences.light_theme_name = name;
+                let _ = prefs::save_preferences(&self.editor_preferences);
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SettingsSelectDarkTheme(name) => {
+                self.editor_preferences.dark_theme_name = name;
+                let _ = prefs::save_preferences(&self.editor_preferences);
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SystemAppearanceChanged(mode) => {
+                self.system_appearance = Some(mode);
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
             Message::SettingsToggleShowBreadcrumbs => {
                 self.editor_preferences.show_breadcrumbs =
                     !self.editor_preferences.show_breadcrumbs;
