@@ -2992,10 +2992,9 @@ impl App {
             },
             Message::SettingsReloadTheme => {
                 use crate::config::theme_manager;
-                let (lua_theme, warnings) = theme_manager::load_theme_with_warnings();
+                let (t, warnings) = theme_manager::load_theme_with_warnings();
                 self.notification =
                     crate::app::config_problems_message(&warnings).map(Notification::error);
-                let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
                 crate::theme::set_theme(t);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = "Custom (theme.lua)".to_string();

@@ -422,14 +422,14 @@ impl Default for App {
     fn default() -> Self {
         let editor_preferences = prefs::load_preferences();
 
+        let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
             let name = &editor_preferences.theme_name;
-            if name == "Custom (theme.lua)" {
-                use crate::config::theme_manager;
-                let lua_theme = theme_manager::load_theme();
-                let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
+            if name == crate::config::theme_manager::CUSTOM_THEME_NAME {
+                let (t, warnings) = crate::config::theme_manager::load_theme_with_warnings();
                 crate::theme::set_theme(t);
-                "Custom (theme.lua)".to_string()
+                startup_problems.extend(warnings);
+                name.clone()
             } else if name == "default" || name.is_empty() {
                 // 'default' or empty → Pinel Blueberry Dark
                 let t = crate::theme::pinel_blueberry_dark_theme();
@@ -449,12 +449,6 @@ impl Default for App {
                 }
             }
         };
-
-        let mut startup_problems: Vec<String> = Vec::new();
-        if editor_preferences.theme_name == "Custom (theme.lua)" {
-            let (_, warnings) = crate::config::theme_manager::load_theme_with_warnings();
-            startup_problems.extend(warnings);
-        }
 
         let mut app = Self {
             tabs: Vec::new(),

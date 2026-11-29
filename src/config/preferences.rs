@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::theme_manager::{get_config_dir, load_theme, ThemeColors};
+use super::theme_manager::get_config_dir;
 
 #[derive(Debug, Clone)]
 pub struct EditorPreferences {
@@ -267,22 +267,6 @@ pub fn list_available_themes() -> Vec<String> {
         }
     }
     themes
-}
-
-#[allow(dead_code)]
-pub fn load_theme_by_name(name: &str) -> ThemeColors {
-    if name == "default" {
-        return ThemeColors::default();
-    }
-
-    let theme_path = get_themes_dir().join(format!("{}.lua", name));
-    if let Ok(content) = fs::read_to_string(&theme_path) {
-        if let Ok(theme) = ThemeColors::from_lua(&content) {
-            return theme;
-        }
-    }
-
-    load_theme()
 }
 
 fn read_preferences_from(path: &PathBuf) -> Option<EditorPreferences> {
