@@ -111,11 +111,6 @@ pub fn get_preferences_path() -> PathBuf {
     get_config_dir().join("preferences.lua")
 }
 
-#[allow(dead_code)]
-pub fn get_themes_dir() -> PathBuf {
-    get_config_dir().join("themes")
-}
-
 pub fn load_preferences() -> EditorPreferences {
     let primary = get_preferences_path();
     let legacy = legacy_preferences_path();
@@ -251,22 +246,6 @@ fn parse_dimension(value: &str, target: &mut f32, min: f32, max: f32) {
 pub fn save_preferences(prefs: &EditorPreferences) -> Result<(), std::io::Error> {
     let path = get_preferences_path();
     save_preferences_to_path(prefs, &path)
-}
-
-#[allow(dead_code)]
-pub fn list_available_themes() -> Vec<String> {
-    let mut themes = vec!["default".to_string()];
-    let themes_dir = get_themes_dir();
-    if let Ok(entries) = fs::read_dir(&themes_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.ends_with(".lua") {
-                    themes.push(name.trim_end_matches(".lua").to_string());
-                }
-            }
-        }
-    }
-    themes
 }
 
 fn read_preferences_from(path: &PathBuf) -> Option<EditorPreferences> {
