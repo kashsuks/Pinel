@@ -1,4 +1,6 @@
-//! Loading `~/.config/pinel/theme.lua` and locating the config directory.
+//! Theme files: the built-in themes, user themes in
+//! `~/.config/pinel/themes/`, `~/.config/pinel/theme.lua`, and the config
+//! directory.
 
 use std::{fs, path::PathBuf};
 
@@ -7,16 +9,74 @@ use crate::theme::{theme_from_entries, ThemeColors};
 /// Name the custom theme from `theme.lua` is shown under.
 pub const CUSTOM_THEME_NAME: &str = "Custom (theme.lua)";
 
-/// Builds a theme from the source of a theme file named `file_name`.
+/// The built-in theme files, embedded in the binary. Names match
+/// [`crate::theme::BUILTIN_THEMES`].
+const BUILTIN_THEME_FILES: &[(&str, &str, &str)] = &[
+    (
+        "Pinel Blueberry Dark",
+        "pinel-blueberry-dark.lua",
+        include_str!("../themes/pinel-blueberry-dark.lua"),
+    ),
+    (
+        "Pinel Blueberry Light",
+        "pinel-blueberry-light.lua",
+        include_str!("../themes/pinel-blueberry-light.lua"),
+    ),
+    (
+        "Catppuccin Mocha",
+        "catppuccin-mocha.lua",
+        include_str!("../themes/catppuccin-mocha.lua"),
+    ),
+    (
+        "Gruvbox Dark",
+        "gruvbox-dark.lua",
+        include_str!("../themes/gruvbox-dark.lua"),
+    ),
+    (
+        "GitHub Dark",
+        "github-dark.lua",
+        include_str!("../themes/github-dark.lua"),
+    ),
+    ("Nord", "nord.lua", include_str!("../themes/nord.lua")),
+    (
+        "TokyoNight",
+        "tokyonight.lua",
+        include_str!("../themes/tokyonight.lua"),
+    ),
+    (
+        "Ayu Dark",
+        "ayu-dark.lua",
+        include_str!("../themes/ayu-dark.lua"),
+    ),
+];
+
+/// How many `extends` steps a theme may chain through.
+const MAX_EXTENDS_DEPTH: usize = 8;
+
+/// A theme file that has been run, before `extends` is resolved.
+#[derive(Debug, Clone)]
+pub struct ThemeSource {
+    /// Name shown in the theme picker: the file's `name`, or its file name.
+    pub name: String,
+    /// File name, used in messages.
+    pub file_name: String,
+    /// Theme this one builds on, from the file's `extends`.
+    pub extends: Option<String>,
+    /// Colour entries, sorted by key.
+    pub entries: Vec<(String, String)>,
+}
+
+/// Runs a theme file and splits out its `name` and `extends` keys.
 ///
-/// The file runs in a restricted Lua engine (no files, no programs) and
-/// must return a table of colours: palette slots (`bg2 = "#1e1e2e"`), token
+/// The file runs in a restricted Lua engine (no files, no programs) and must
+/// return a table of colours: palette slots (`bg2 = "#1e1e2e"`), token
 /// overrides (`["syntax.keyword"] = "#cba6f7"`) or older Catppuccin-style
-/// keys (`base`, `mauve`, …). See [`theme_from_entries`].
-///
-/// Returns the theme plus a warning, prefixed with `file_name`, for
-/// everything that was ignored.
-pub fn parse_theme(file_name: &str, content: &str) -> (ThemeColors, Vec<String>) {
+/// keys (`base`, `mauve`, …), plus optional `name` and `extends`.
+pub fn read_theme_source(
+    file_name: &str,
+    default_name: &str,
+    content: &str,
+) -> (ThemeSource, Vec<String>) {
     let mut warnings = Vec::new();
     let mut entries = match eval_theme_entries(file_name, content, &mut warnings) {
         Ok(entries) => entries,
@@ -28,9 +88,238 @@ pub fn parse_theme(file_name: &str, content: &str) -> (ThemeColors, Vec<String>)
     // Lua tables have no order; sort so results and warnings are stable.
     entries.sort();
 
-    let (theme, problems) = theme_from_entries(CUSTOM_THEME_NAME, &entries);
-    warnings.extend(problems.into_iter().map(|p| format!("{file_name}: {p}")));
+    let mut name = None;
+    let mut extends = None;
+    entries.retain(|(key, value)| match key.as_str() {
+        "name" => {
+            name = Some(value.trim().to_string());
+            false
+        },
+        "extends" => {
+            extends = Some(value.trim().to_string());
+            false
+        },
+        _ => true,
+    });
+
+    let source = ThemeSource {
+        name: name.filter(|n| !n.is_empty()).unwrap_or_else(|| default_name.to_string()),
+        file_name: file_name.to_string(),
+        extends: extends.filter(|e| !e.is_empty()),
+        entries,
+    };
+    (source, warnings)
+}
+
+/// Every theme Pinel knows about, by name.
+#[derive(Debug, Clone, Default)]
+pub struct ThemeLibrary {
+    sources: Vec<ThemeSource>,
+    /// Problems found while reading the theme files.
+    pub warnings: Vec<String>,
+}
+
+impl ThemeLibrary {
+    /// Only the built-in themes. They're read once and cached.
+    pub fn builtin() -> Self {
+        BUILTIN_LIBRARY.clone()
+    }
+
+    fn read_builtin() -> Self {
+        let mut library = Self::default();
+        for (name, file_name, content) in BUILTIN_THEME_FILES {
+            let (source, warnings) = read_theme_source(file_name, name, content);
+            library.warnings.extend(warnings);
+            library.add(source);
+        }
+        library
+    }
+
+    /// The built-in themes plus every `*.lua` file in `themes_dir`.
+    ///
+    /// A user theme with the same name as one already loaded is skipped with
+    /// a warning, so names (and `extends`) stay unambiguous.
+    pub fn with_user_themes(themes_dir: &std::path::Path) -> Self {
+        let mut library = Self::builtin();
+        let Ok(dir) = fs::read_dir(themes_dir) else {
+            return library;
+        };
+        let mut paths: Vec<PathBuf> = dir
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "lua"))
+            .collect();
+        paths.sort();
+
+        for path in paths {
+            let file_name =
+                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let stem =
+                path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let content = match fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(err) => {
+                    library.warnings.push(format!("couldn't read {}: {err}", path.display()));
+                    continue;
+                },
+            };
+            let (source, warnings) = read_theme_source(&file_name, &stem, &content);
+            library.warnings.extend(warnings);
+            if library.get(&source.name).is_some() || source.name == CUSTOM_THEME_NAME {
+                library.warnings.push(format!(
+                    "{file_name}: a theme named \"{}\" already exists, so this one was skipped. Give it a different `name`.",
+                    source.name
+                ));
+                continue;
+            }
+            library.add(source);
+        }
+        library
+    }
+
+    /// The built-in themes plus the user's, from `~/.config/pinel/themes`.
+    pub fn load() -> Self {
+        Self::with_user_themes(&get_themes_dir())
+    }
+
+    /// Adds a theme. Used by tests and by [`ThemeLibrary::with_user_themes`].
+    pub fn add(&mut self, source: ThemeSource) {
+        self.sources.push(source);
+    }
+
+    /// Theme names in picker order: built-in first, then the user's.
+    pub fn names(&self) -> Vec<String> {
+        self.sources.iter().map(|s| s.name.clone()).collect()
+    }
+
+    /// The theme called `name`.
+    pub fn get(&self, name: &str) -> Option<&ThemeSource> {
+        self.sources.iter().find(|s| s.name == name)
+    }
+
+    /// Builds `source`, applying the themes it `extends` first. Returns the
+    /// theme plus a message for everything that was ignored.
+    pub fn build(&self, source: &ThemeSource) -> (ThemeColors, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut chain = vec![source];
+        let mut current = source;
+        while let Some(parent_name) = &current.extends {
+            if chain.len() > MAX_EXTENDS_DEPTH {
+                warnings.push(format!(
+                    "{}: `extends` goes more than {MAX_EXTENDS_DEPTH} themes deep; stopped there",
+                    source.file_name
+                ));
+                break;
+            }
+            if chain.iter().any(|s| &s.name == parent_name) {
+                warnings.push(format!(
+                    "{}: `extends = \"{parent_name}\"` loops back on itself; ignored",
+                    current.file_name
+                ));
+                break;
+            }
+            match self.get(parent_name) {
+                Some(parent) => {
+                    chain.push(parent);
+                    current = parent;
+                },
+                None => {
+                    warnings.push(format!(
+                        "{}: `extends = \"{parent_name}\"`: no theme has that name",
+                        current.file_name
+                    ));
+                    break;
+                },
+            }
+        }
+
+        // Furthest ancestor first, so each theme overrides what it extends.
+        let entries: Vec<(String, String)> =
+            chain.iter().rev().flat_map(|s| s.entries.iter().cloned()).collect();
+        let (theme, problems) = theme_from_entries(&source.name, &entries);
+        warnings.extend(problems.into_iter().map(|p| format!("{}: {p}", source.file_name)));
+        (theme, warnings)
+    }
+
+    /// Builds the theme called `name`, or `None` if there isn't one.
+    pub fn build_named(&self, name: &str) -> Option<(ThemeColors, Vec<String>)> {
+        self.get(name).map(|source| self.build(source))
+    }
+}
+
+/// Built-in theme files, read once.
+static BUILTIN_LIBRARY: once_cell::sync::Lazy<ThemeLibrary> =
+    once_cell::sync::Lazy::new(ThemeLibrary::read_builtin);
+
+/// Built-in themes, built once.
+static BUILTIN_COLORS: once_cell::sync::Lazy<Vec<(String, ThemeColors)>> =
+    once_cell::sync::Lazy::new(|| {
+        let library = ThemeLibrary::builtin();
+        library
+            .names()
+            .into_iter()
+            .filter_map(|name| library.build_named(&name).map(|(theme, _)| (name, theme)))
+            .collect()
+    });
+
+/// The built-in theme called `name`.
+pub fn builtin_theme_colors(name: &str) -> Option<ThemeColors> {
+    BUILTIN_COLORS.iter().find(|(n, _)| n == name).map(|(_, theme)| theme.clone())
+}
+
+/// Builds a theme from the source of `theme.lua`-style content named
+/// `file_name`, resolving `extends` against the built-in themes.
+#[cfg(test)]
+pub fn parse_theme(file_name: &str, content: &str) -> (ThemeColors, Vec<String>) {
+    parse_theme_with(&ThemeLibrary::builtin(), file_name, content)
+}
+
+/// Like [`parse_theme`], resolving `extends` against `library`.
+pub fn parse_theme_with(
+    library: &ThemeLibrary,
+    file_name: &str,
+    content: &str,
+) -> (ThemeColors, Vec<String>) {
+    let (mut source, mut warnings) = read_theme_source(file_name, CUSTOM_THEME_NAME, content);
+    // theme.lua is always shown as the custom theme, whatever its `name`.
+    source.name = CUSTOM_THEME_NAME.to_string();
+    let (theme, problems) = library.build(&source);
+    warnings.extend(problems);
     (theme, warnings)
+}
+
+/// Builds the theme saved as `name` in preferences: a built-in theme, a
+/// user theme, or [`CUSTOM_THEME_NAME`] for `theme.lua`. `None` if no theme
+/// has that name.
+pub fn load_named_theme(name: &str) -> Option<(ThemeColors, Vec<String>)> {
+    let library = ThemeLibrary::load();
+    let mut result = if name == CUSTOM_THEME_NAME {
+        Some(load_custom_theme(&library))
+    } else {
+        library.build_named(name)
+    }?;
+    // Problems in other theme files only matter when they're in use.
+    let relevant: Vec<String> = library
+        .warnings
+        .iter()
+        .filter(|w| library.get(name).is_some_and(|s| w.starts_with(&format!("{}:", s.file_name))))
+        .cloned()
+        .collect();
+    result.1.splice(0..0, relevant);
+    Some(result)
+}
+
+/// Every theme name for the picker: built-in, then user themes, then
+/// [`CUSTOM_THEME_NAME`].
+pub fn available_theme_names() -> Vec<String> {
+    let mut names = ThemeLibrary::load().names();
+    names.push(CUSTOM_THEME_NAME.to_string());
+    names
+}
+
+/// Directory user themes are loaded from, `~/.config/pinel/themes`.
+pub fn get_themes_dir() -> PathBuf {
+    get_config_dir().join("themes")
 }
 
 /// Runs `content` in a restricted engine and returns the `key = "value"`
@@ -106,14 +395,19 @@ pub fn get_theme_path() -> PathBuf {
 /// Loads `theme.lua`, returning the theme plus anything the user should be
 /// told about. A missing file isn't a warning; it gives the default palette.
 pub fn load_theme_with_warnings() -> (ThemeColors, Vec<String>) {
+    load_custom_theme(&ThemeLibrary::load())
+}
+
+/// Loads `theme.lua`, resolving `extends` against `library`.
+fn load_custom_theme(library: &ThemeLibrary) -> (ThemeColors, Vec<String>) {
     let path = get_theme_path();
     match fs::read_to_string(&path) {
-        Ok(content) => parse_theme("theme.lua", &content),
+        Ok(content) => parse_theme_with(library, "theme.lua", &content),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            parse_theme("theme.lua", "return {}")
+            parse_theme_with(library, "theme.lua", "return {}")
         },
         Err(err) => {
-            let (theme, _) = parse_theme("theme.lua", "return {}");
+            let (theme, _) = parse_theme_with(library, "theme.lua", "return {}");
             (
                 theme,
                 vec![format!("couldn't read {}: {err}", path.display())],
@@ -129,6 +423,169 @@ mod tests {
 
     fn parse(content: &str) -> (ThemeColors, Vec<String>) {
         parse_theme("theme.lua", content)
+    }
+
+    fn source(name: &str, content: &str) -> ThemeSource {
+        read_theme_source(&format!("{name}.lua"), name, content).0
+    }
+
+    #[test]
+    fn test_builtin_theme_files_load_without_warnings() {
+        let library = ThemeLibrary::read_builtin();
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        for name in library.names() {
+            let (_, warnings) = library.build_named(&name).unwrap_or_default();
+            assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn test_builtin_theme_files_match_builtin_names() {
+        let names = ThemeLibrary::builtin().names();
+        let expected: Vec<String> =
+            crate::theme::BUILTIN_THEMES.iter().map(|n| n.to_string()).collect();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn test_builtin_theme_colors_names_the_syntax_theme() {
+        let theme = builtin_theme_colors("Nord");
+        assert_eq!(
+            theme.and_then(|t| t.syntax_theme.name),
+            Some("Nord".to_string())
+        );
+        assert!(builtin_theme_colors("No Such Theme").is_none());
+    }
+
+    #[test]
+    fn test_read_theme_source_name_defaults_to_file_stem() {
+        let src = source("ocean", r##"return { bg2 = "#000000" }"##);
+        assert_eq!(src.name, "ocean");
+        let named = source(
+            "ocean",
+            r##"return { name = "Deep Ocean", bg2 = "#000000" }"##,
+        );
+        assert_eq!(named.name, "Deep Ocean");
+        assert_eq!(
+            named.entries,
+            vec![("bg2".to_string(), "#000000".to_string())]
+        );
+    }
+
+    #[test]
+    fn test_library_build_extends_builtin_and_overrides() -> Result<(), String> {
+        let mut library = ThemeLibrary::builtin();
+        let child = source(
+            "my-nord",
+            r##"return { extends = "Nord", ["syntax.keyword"] = "#ff0000" }"##,
+        );
+        library.add(child.clone());
+
+        let (theme, warnings) = library.build(&child);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let nord = builtin_theme_colors("Nord").ok_or("no nord")?;
+        assert_eq!(theme.syntax.keyword, parse_hex_color("#ff0000")?);
+        assert_eq!(theme.bg_editor, nord.bg_editor);
+        assert_eq!(theme.syntax.string, nord.syntax.string);
+        assert_eq!(theme.syntax_theme.name.as_deref(), Some("my-nord"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_build_chained_extends() -> Result<(), String> {
+        let mut library = ThemeLibrary::default();
+        library.add(source(
+            "a",
+            r##"return { bg2 = "#111111", bg1 = "#111111" }"##,
+        ));
+        library.add(source(
+            "b",
+            r##"return { extends = "a", bg2 = "#222222" }"##,
+        ));
+        library.add(source("c", r##"return { extends = "b" }"##));
+        let (theme, warnings) = library.build_named("c").ok_or("no c")?;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(theme.bg_editor, parse_hex_color("#222222")?);
+        assert_eq!(theme.bg_primary, parse_hex_color("#111111")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_build_extends_loop_warns() -> Result<(), String> {
+        let mut library = ThemeLibrary::default();
+        library.add(source("a", r##"return { extends = "b" }"##));
+        library.add(source("b", r##"return { extends = "a" }"##));
+        let (_, warnings) = library.build_named("a").ok_or("no a")?;
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("loops back"), "{warnings:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_build_unknown_extends_warns() -> Result<(), String> {
+        let mut library = ThemeLibrary::default();
+        library.add(source("a", r##"return { extends = "Nrod" }"##));
+        let (_, warnings) = library.build_named("a").ok_or("no a")?;
+        assert_eq!(
+            warnings,
+            vec!["a.lua: `extends = \"Nrod\"`: no theme has that name".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_with_user_themes_reads_lua_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("ocean.lua"),
+            r##"return { extends = "Nord", bg2 = "#001122" }"##,
+        )?;
+        fs::write(dir.path().join("notes.txt"), "not a theme")?;
+        let library = ThemeLibrary::with_user_themes(dir.path());
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        assert_eq!(library.names().last().map(String::as_str), Some("ocean"));
+        let (theme, _) = library.build_named("ocean").ok_or("no ocean")?;
+        assert_eq!(
+            theme.syntax.keyword,
+            builtin_theme_colors("Nord").ok_or("nord")?.syntax.keyword
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_with_user_themes_skips_duplicate_names(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("nord.lua"),
+            r##"return { name = "Nord", bg2 = "#000000" }"##,
+        )?;
+        let library = ThemeLibrary::with_user_themes(dir.path());
+        assert_eq!(library.names().iter().filter(|n| *n == "Nord").count(), 1);
+        assert_eq!(library.warnings.len(), 1);
+        assert!(
+            library.warnings[0].contains("already exists"),
+            "{:?}",
+            library.warnings
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_library_with_user_themes_missing_dir_is_builtin_only() {
+        let library = ThemeLibrary::with_user_themes(std::path::Path::new("/no/such/pinel/themes"));
+        assert_eq!(library.names(), ThemeLibrary::builtin().names());
+        assert!(library.warnings.is_empty());
+    }
+
+    #[test]
+    fn test_parse_theme_can_extend_builtin() -> Result<(), String> {
+        let (theme, warnings) = parse(r##"return { extends = "Gruvbox Dark" }"##);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let gruvbox = builtin_theme_colors("Gruvbox Dark").ok_or("gruvbox")?;
+        assert_eq!(theme.bg_editor, gruvbox.bg_editor);
+        assert_eq!(theme.syntax_theme.name.as_deref(), Some(CUSTOM_THEME_NAME));
+        Ok(())
     }
 
     #[test]
