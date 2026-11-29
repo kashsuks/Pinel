@@ -139,6 +139,39 @@ pub const BG_CRUST: Color = Color::from_rgb(0.067, 0.067, 0.106); // #11111b
 // ThemeColors – the struct the rest of the app consumes
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// Named syntax highlighting colours. Each maps onto a group of TextMate
+/// scopes in [`build_syntax_theme`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntaxColors {
+    /// Comments.
+    pub comment: Color,
+    /// Keywords, storage types and modifiers, tags.
+    pub keyword: Color,
+    /// Function names and calls, macros, markup headings.
+    pub function: Color,
+    /// Type and class names, attribute names.
+    pub type_name: Color,
+    /// Strings.
+    pub string: Color,
+    /// Numbers.
+    pub number: Color,
+    /// Language constants, escapes, regexes, decorators.
+    pub constant: Color,
+    /// Variables and parameters.
+    pub variable: Color,
+    /// Properties, members, namespaces, links.
+    pub property: Color,
+    /// Operators, lifetimes, invalid code.
+    pub operator: Color,
+    /// Punctuation and braces.
+    pub punctuation: Color,
+}
+
+/// The complete set of colours the UI is drawn with.
+///
+/// Each colour is also reachable by a dotted token name (see [`TOKENS`],
+/// [`ThemeColors::token`] and [`ThemeColors::set_token`]), which is what theme
+/// files and `init.lua` use.
 #[derive(Clone)]
 pub struct ThemeColors {
     pub bg_primary: Color,
@@ -161,7 +194,19 @@ pub struct ThemeColors {
     pub selection: Color,
     pub shadow_dark: Color,
     pub shadow_light: Color,
+    /// Main accent: active indicators, focused controls, primary buttons.
+    pub accent: Color,
+    /// Success state, e.g. "saved", passing checks.
+    pub success: Color,
+    /// Warning state.
+    pub warning: Color,
+    /// Error state.
+    pub error: Color,
+    /// Informational state, e.g. links and hints.
+    pub info: Color,
     pub editor_style: CodeEditorStyle,
+    /// Syntax colours `syntax_theme` is built from.
+    pub syntax: SyntaxColors,
     pub syntax_theme: SynTheme,
 }
 
@@ -384,70 +429,169 @@ impl ThemeColors {
     /// A value that isn't a valid `#RRGGBB` / `#RRGGBBAA` colour falls back to
     /// the default palette's colour for that key instead of panicking.
     pub fn from_lua_theme(lua: &crate::config::theme_manager::ThemeColors) -> Self {
+        Self::from_palette("Custom", &Palette::from_lua(lua))
+    }
+
+    /// Derives every token from a palette, so a theme only has to pick its
+    /// raw colours.
+    pub fn from_palette(name: &str, p: &Palette) -> Self {
+        let syntax = SyntaxColors {
+            comment: p.fg3,
+            keyword: p.purple,
+            function: p.blue,
+            type_name: p.yellow,
+            string: p.green,
+            number: p.orange,
+            constant: p.orange,
+            variable: p.fg0,
+            property: p.lavender,
+            operator: p.red,
+            punctuation: p.fg5,
+        };
+        let syn = build_syntax_theme(name, p.fg0, p.bg2, p.fg0, p.bg3, &syntax);
+        let blue = p.blue;
+
+        Self {
+            bg_primary: p.bg1,
+            bg_secondary: p.bg1,
+            bg_editor: p.bg2,
+            bg_tab_active: p.bg3,
+            bg_tab_inactive: p.bg1,
+            bg_status_bar: p.bg1,
+            bg_tab_bar: p.bg0,
+            bg_hover: p.bg4,
+            bg_pressed: p.bg5,
+            bg_drag_handle: p.bg3,
+            text_primary: p.fg0,
+            text_secondary: p.fg1,
+            text_muted: p.fg2,
+            text_dim: p.fg3,
+            text_placeholder: p.fg4,
+            border_subtle: p.bg4,
+            border_very_subtle: p.bg3,
+            selection: Color::from_rgba(blue.r, blue.g, blue.b, 0.3),
+            shadow_dark: Color::from_rgba(p.bg0.r, p.bg0.g, p.bg0.b, 0.5),
+            shadow_light: Color::from_rgba(p.bg5.r, p.bg5.g, p.bg5.b, 0.08),
+            accent: syntax.keyword,
+            success: p.green,
+            warning: p.yellow,
+            error: p.red,
+            info: p.blue,
+            editor_style: editor_style(
+                p.bg2,
+                p.fg0,
+                p.bg3,
+                p.bg4,
+                p.fg3,
+                p.bg2,
+                blue,
+                Color::from_rgba(blue.r, blue.g, blue.b, 0.12),
+            ),
+            syntax,
+            syntax_theme: syn,
+        }
+    }
+
+    /// Rebuilds `syntax_theme` after `syntax` changed, keeping its name and
+    /// editor-level settings (background, caret, line highlight).
+    pub fn rebuild_syntax_theme(&mut self) {
+        let fg = self
+            .syntax_theme
+            .settings
+            .foreground
+            .map(|c| Color::from_rgba8(c.r, c.g, c.b, c.a as f32 / 255.0))
+            .unwrap_or(self.text_primary);
+        self.syntax_theme.scopes = syntax_scopes(&self.syntax, fg);
+    }
+}
+
+/// The raw colours of a theme. [`ThemeColors::from_palette`] derives every
+/// token from these.
+///
+/// Backgrounds run from `bg0` (furthest back, e.g. the tab bar) to `bg5`
+/// (pressed controls); foregrounds from `fg0` (main text) to `fg5` (faintest).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    /// Deepest background: tab bar, shadows.
+    pub bg0: Color,
+    /// Panels, sidebars, status bar.
+    pub bg1: Color,
+    /// Editor background.
+    pub bg2: Color,
+    /// Active tab, current line, subtle borders.
+    pub bg3: Color,
+    /// Hover, borders.
+    pub bg4: Color,
+    /// Pressed controls.
+    pub bg5: Color,
+    /// Main text.
+    pub fg0: Color,
+    /// Secondary text.
+    pub fg1: Color,
+    /// Muted text.
+    pub fg2: Color,
+    /// Dim text, comments, line numbers.
+    pub fg3: Color,
+    /// Placeholder text.
+    pub fg4: Color,
+    /// Faintest text, punctuation.
+    pub fg5: Color,
+    /// Red: errors, operators.
+    pub red: Color,
+    /// Orange: numbers, constants.
+    pub orange: Color,
+    /// Yellow: types, warnings.
+    pub yellow: Color,
+    /// Green: strings, success.
+    pub green: Color,
+    /// Teal.
+    pub teal: Color,
+    /// Sky.
+    pub sky: Color,
+    /// Blue: functions, info, selection.
+    pub blue: Color,
+    /// Purple: keywords, the main accent.
+    pub purple: Color,
+    /// Pink.
+    pub pink: Color,
+    /// Lavender: properties.
+    pub lavender: Color,
+}
+
+impl Palette {
+    /// Reads a `theme.lua` palette. Its Catppuccin-style keys map onto the
+    /// generic slots (`base` → `bg2`, `mauve` → `purple`, …). Invalid values
+    /// fall back to the default palette.
+    pub fn from_lua(lua: &crate::config::theme_manager::ThemeColors) -> Self {
         let defaults = crate::config::theme_manager::ThemeColors::default();
         let p = |value: &str, fallback: &str| -> Color {
             parse_hex_color(value)
                 .or_else(|_| parse_hex_color(fallback))
                 .unwrap_or(Color::BLACK)
         };
-
-        let surface0 = p(&lua.surface0, &defaults.surface0);
-        let surface1 = p(&lua.surface1, &defaults.surface1);
-        let surface2 = p(&lua.surface2, &defaults.surface2);
-        let base = p(&lua.base, &defaults.base);
-        let mantle = p(&lua.mantle, &defaults.mantle);
-        let crust = p(&lua.crust, &defaults.crust);
-        let text_c = p(&lua.text, &defaults.text);
-        let sub1 = p(&lua.subtext1, &defaults.subtext1);
-        let sub0 = p(&lua.subtext0, &defaults.subtext0);
-        let ov2 = p(&lua.overlay2, &defaults.overlay2);
-        let ov1 = p(&lua.overlay1, &defaults.overlay1);
-        let ov0 = p(&lua.overlay0, &defaults.overlay0);
-        let blue_c = p(&lua.blue, &defaults.blue);
-        let purple_c = p(&lua.mauve, &defaults.mauve);
-        let green_c = p(&lua.green, &defaults.green);
-        let yellow_c = p(&lua.yellow, &defaults.yellow);
-        let red_c = p(&lua.red, &defaults.red);
-        let orange_c = p(&lua.peach, &defaults.peach);
-        let lav_c = p(&lua.lavender, &defaults.lavender);
-
-        let syn = build_syntax_theme(
-            "Custom", text_c, base, text_c, surface0, ov2, purple_c, blue_c, yellow_c, green_c,
-            orange_c, orange_c, text_c, lav_c, red_c, ov0,
-        );
-
         Self {
-            bg_primary: mantle,
-            bg_secondary: mantle,
-            bg_editor: base,
-            bg_tab_active: surface0,
-            bg_tab_inactive: mantle,
-            bg_status_bar: mantle,
-            bg_tab_bar: crust,
-            bg_hover: surface1,
-            bg_pressed: surface2,
-            bg_drag_handle: surface0,
-            text_primary: text_c,
-            text_secondary: sub1,
-            text_muted: sub0,
-            text_dim: ov2,
-            text_placeholder: ov1,
-            border_subtle: surface1,
-            border_very_subtle: surface0,
-            selection: Color::from_rgba(blue_c.r, blue_c.g, blue_c.b, 0.3),
-            shadow_dark: Color::from_rgba(crust.r, crust.g, crust.b, 0.5),
-            shadow_light: Color::from_rgba(surface2.r, surface2.g, surface2.b, 0.08),
-            editor_style: editor_style(
-                base,
-                text_c,
-                surface0,
-                surface1,
-                ov2,
-                base,
-                blue_c,
-                Color::from_rgba(blue_c.r, blue_c.g, blue_c.b, 0.12),
-            ),
-            syntax_theme: syn,
+            bg0: p(&lua.crust, &defaults.crust),
+            bg1: p(&lua.mantle, &defaults.mantle),
+            bg2: p(&lua.base, &defaults.base),
+            bg3: p(&lua.surface0, &defaults.surface0),
+            bg4: p(&lua.surface1, &defaults.surface1),
+            bg5: p(&lua.surface2, &defaults.surface2),
+            fg0: p(&lua.text, &defaults.text),
+            fg1: p(&lua.subtext1, &defaults.subtext1),
+            fg2: p(&lua.subtext0, &defaults.subtext0),
+            fg3: p(&lua.overlay2, &defaults.overlay2),
+            fg4: p(&lua.overlay1, &defaults.overlay1),
+            fg5: p(&lua.overlay0, &defaults.overlay0),
+            red: p(&lua.red, &defaults.red),
+            orange: p(&lua.peach, &defaults.peach),
+            yellow: p(&lua.yellow, &defaults.yellow),
+            green: p(&lua.green, &defaults.green),
+            teal: p(&lua.teal, &defaults.teal),
+            sky: p(&lua.sky, &defaults.sky),
+            blue: p(&lua.blue, &defaults.blue),
+            purple: p(&lua.mauve, &defaults.mauve),
+            pink: p(&lua.pink, &defaults.pink),
+            lavender: p(&lua.lavender, &defaults.lavender),
         }
     }
 }
@@ -518,42 +662,179 @@ pub fn parse_hex_color(input: &str) -> Result<Color, String> {
     }
 }
 
-impl ThemeColors {
-    pub fn set_named_color(&mut self, name: &str, color: Color) -> Result<(), String> {
-        match name {
-            "bg_primary" => self.bg_primary = color,
-            "bg_secondary" => self.bg_secondary = color,
-            "bg_editor" => self.bg_editor = color,
-            "bg_tab_active" => self.bg_tab_active = color,
-            "bg_tab_inactive" => self.bg_tab_inactive = color,
-            "bg_status_bar" => self.bg_status_bar = color,
-            "bg_tab_bar" => self.bg_tab_bar = color,
-            "bg_hover" => self.bg_hover = color,
-            "bg_pressed" => self.bg_pressed = color,
-            "bg_drag_handle" => self.bg_drag_handle = color,
-            "text_primary" => self.text_primary = color,
-            "text_secondary" => self.text_secondary = color,
-            "text_muted" => self.text_muted = color,
-            "text_dim" => self.text_dim = color,
-            "text_placeholder" => self.text_placeholder = color,
-            "border_subtle" => self.border_subtle = color,
-            "border_very_subtle" => self.border_very_subtle = color,
-            "selection" => self.selection = color,
-            "shadow_dark" => self.shadow_dark = color,
-            "shadow_light" => self.shadow_light = color,
-            "editor.background" => self.editor_style.background = color,
-            "editor.text_color" => self.editor_style.text_color = color,
-            "editor.gutter_background" => self.editor_style.gutter_background = color,
-            "editor.gutter_border" => self.editor_style.gutter_border = color,
-            "editor.line_number_color" => self.editor_style.line_number_color = color,
-            "editor.line_number_active_color" => self.editor_style.line_number_active_color = color,
-            "editor.scrollbar_background" => self.editor_style.scrollbar_background = color,
-            "editor.scroller_color" => self.editor_style.scroller_color = color,
-            "editor.current_line_highlight" => self.editor_style.current_line_highlight = color,
-            _ => return Err(format!("unknown theme color: {name}")),
-        }
+/// A theme token: a dotted name for one colour in [`ThemeColors`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenInfo {
+    /// Name used in theme files and `init.lua`, e.g. `tab.active.background`.
+    pub name: &'static str,
+    /// What the colour is used for.
+    pub description: &'static str,
+}
 
+/// Defines [`TOKENS`] and the lookups behind [`ThemeColors::token`] and
+/// [`ThemeColors::set_token`] from one list, so they can't drift apart.
+macro_rules! theme_tokens {
+    ($( $name:literal => $($field:ident).+ : $desc:literal ),* $(,)?) => {
+        /// Every theme token, in the order they're documented.
+        pub const TOKENS: &[TokenInfo] = &[
+            $( TokenInfo { name: $name, description: $desc } ),*
+        ];
+
+        impl ThemeColors {
+            /// The colour of token `name`, or `None` if there is no such token.
+            // Read by tests for now; theme files and the token inspector use it next.
+            #[allow(dead_code)]
+            pub fn token(&self, name: &str) -> Option<Color> {
+                match name {
+                    $( $name => Some(self.$($field).+), )*
+                    _ => None,
+                }
+            }
+
+            fn token_mut(&mut self, name: &str) -> Option<&mut Color> {
+                match name {
+                    $( $name => Some(&mut self.$($field).+), )*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+theme_tokens! {
+    "window.background" => bg_primary: "Main window and panel background",
+    "sidebar.background" => bg_secondary: "Sidebar, file tree and side panels",
+    "editor.pane.background" => bg_editor: "Area around and behind editors, previews and empty states",
+    "tab.active.background" => bg_tab_active: "The selected tab",
+    "tab.inactive.background" => bg_tab_inactive: "Tabs that aren't selected",
+    "tabbar.background" => bg_tab_bar: "The strip behind the tabs",
+    "statusbar.background" => bg_status_bar: "Status bar",
+    "control.hover" => bg_hover: "Buttons and rows under the mouse",
+    "control.pressed" => bg_pressed: "Buttons and rows being clicked",
+    "drag_handle" => bg_drag_handle: "Panel resize handles",
+    "text.primary" => text_primary: "Main text",
+    "text.secondary" => text_secondary: "Secondary text",
+    "text.muted" => text_muted: "Labels, hints and less important text",
+    "text.dim" => text_dim: "Faint text, e.g. disabled items",
+    "text.placeholder" => text_placeholder: "Placeholder text in empty inputs",
+    "border.subtle" => border_subtle: "Panel and control borders",
+    "border.faint" => border_very_subtle: "Very light dividers",
+    "selection" => selection: "Selected rows and items outside the editor",
+    "shadow.dark" => shadow_dark: "Drop shadows",
+    "shadow.light" => shadow_light: "Soft glows and highlights",
+    "accent.primary" => accent: "Active indicators, focused controls, primary buttons",
+    "status.success" => success: "Success messages and states",
+    "status.warning" => warning: "Warnings",
+    "status.error" => error: "Errors",
+    "status.info" => info: "Information and links",
+    "editor.background" => editor_style.background: "Code editor background",
+    "editor.text" => editor_style.text_color: "Code editor default text",
+    "editor.gutter.background" => editor_style.gutter_background: "Line number gutter",
+    "editor.gutter.border" => editor_style.gutter_border: "Line between gutter and code",
+    "editor.line_number" => editor_style.line_number_color: "Line numbers",
+    "editor.line_number.active" => editor_style.line_number_active_color: "Line number of the cursor's line",
+    "editor.scrollbar.background" => editor_style.scrollbar_background: "Scrollbar track",
+    "editor.scroller" => editor_style.scroller_color: "Scrollbar thumb",
+    "editor.current_line" => editor_style.current_line_highlight: "Highlight on the cursor's line",
+    "editor.whitespace" => editor_style.whitespace_color: "Visible spaces and tabs",
+    "editor.indent_guide" => editor_style.indent_guide_color: "Indent guides",
+    "editor.search_match" => editor_style.search_match_color: "Search matches",
+    "editor.search_match.current" => editor_style.search_match_current_color: "The current search match",
+    "editor.selection" => editor_style.selection_color: "Selected text",
+    "editor.bracket_match" => editor_style.bracket_match_color: "Matching bracket highlight",
+    "syntax.comment" => syntax.comment: "Comments",
+    "syntax.keyword" => syntax.keyword: "Keywords, storage types, tags",
+    "syntax.function" => syntax.function: "Functions, macros, headings",
+    "syntax.type" => syntax.type_name: "Types, classes, attribute names",
+    "syntax.string" => syntax.string: "Strings",
+    "syntax.number" => syntax.number: "Numbers",
+    "syntax.constant" => syntax.constant: "Constants, escapes, regexes, decorators",
+    "syntax.variable" => syntax.variable: "Variables and parameters",
+    "syntax.property" => syntax.property: "Properties, members, namespaces",
+    "syntax.operator" => syntax.operator: "Operators, lifetimes, invalid code",
+    "syntax.punctuation" => syntax.punctuation: "Punctuation and braces",
+}
+
+/// The token name closest to `name` by edit distance, if any is close enough
+/// to be a likely typo.
+pub fn closest_token(name: &str) -> Option<&'static str> {
+    TOKENS
+        .iter()
+        .map(|t| (edit_distance(name, t.name), t.name))
+        .filter(|(d, _)| *d <= 3)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
+}
+
+/// Levenshtein distance between `a` and `b`, by characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut cur = vec![i + 1; b.len() + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The token an older `set_color` name refers to, e.g. `bg_primary` →
+/// `window.background`. `None` if `name` isn't an old name.
+pub fn legacy_token_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "bg_primary" => "window.background",
+        "bg_secondary" => "sidebar.background",
+        "bg_editor" => "editor.pane.background",
+        "bg_tab_active" => "tab.active.background",
+        "bg_tab_inactive" => "tab.inactive.background",
+        "bg_status_bar" => "statusbar.background",
+        "bg_tab_bar" => "tabbar.background",
+        "bg_hover" => "control.hover",
+        "bg_pressed" => "control.pressed",
+        "bg_drag_handle" => "drag_handle",
+        "text_primary" => "text.primary",
+        "text_secondary" => "text.secondary",
+        "text_muted" => "text.muted",
+        "text_dim" => "text.dim",
+        "text_placeholder" => "text.placeholder",
+        "border_subtle" => "border.subtle",
+        "border_very_subtle" => "border.faint",
+        "shadow_dark" => "shadow.dark",
+        "shadow_light" => "shadow.light",
+        "editor.text_color" => "editor.text",
+        "editor.gutter_background" => "editor.gutter.background",
+        "editor.gutter_border" => "editor.gutter.border",
+        "editor.line_number_color" => "editor.line_number",
+        "editor.line_number_active_color" => "editor.line_number.active",
+        "editor.scrollbar_background" => "editor.scrollbar.background",
+        "editor.scroller_color" => "editor.scroller",
+        "editor.current_line_highlight" => "editor.current_line",
+        _ => return None,
+    })
+}
+
+impl ThemeColors {
+    /// Sets token `name` to `color`. Changing a `syntax.*` token also rebuilds
+    /// the syntax highlighting theme.
+    pub fn set_token(&mut self, name: &str, color: Color) -> Result<(), String> {
+        let slot = self.token_mut(name).ok_or_else(|| match closest_token(name) {
+            Some(guess) => format!("unknown theme color: {name} (did you mean {guess}?)"),
+            None => format!("unknown theme color: {name}"),
+        })?;
+        *slot = color;
+        if name.starts_with("syntax.") {
+            self.rebuild_syntax_theme();
+        }
         Ok(())
+    }
+
+    /// Like [`set_token`](Self::set_token), but also accepts the older names
+    /// from before tokens existed (`bg_primary`, `editor.text_color`, …).
+    pub fn set_named_color(&mut self, name: &str, color: Color) -> Result<(), String> {
+        self.set_token(legacy_token_name(name).unwrap_or(name), color)
     }
 }
 
@@ -621,7 +902,7 @@ fn pinel_blueberry_dark() -> ThemeColors {
     let bg_raised = Color::from_rgb(0.149, 0.149, 0.212); // #262637 — sidebar / panels
     let bg_surface = Color::from_rgb(0.192, 0.196, 0.267); // #313244 — elevated surfaces
     let fg = Color::from_rgb(0.706, 0.745, 0.996); // #b4befe
-    let _red = Color::from_rgb(0.875, 0.271, 0.463); // #df4576
+    let red = Color::from_rgb(0.875, 0.271, 0.463); // #df4576
     let green = Color::from_rgb(0.000, 1.000, 0.824); // #00ffd2
     let blue = Color::from_rgb(0.000, 0.663, 1.000); // #00a9ff
     let yellow = Color::from_rgb(0.976, 0.886, 0.686); // #f9e2af
@@ -639,24 +920,20 @@ fn pinel_blueberry_dark() -> ThemeColors {
     let border_subtle = Color::from_rgb(0.271, 0.278, 0.353); // #45475a
     let border_very_subtle = Color::from_rgb(0.192, 0.196, 0.267); // #313244
 
-    let syn = build_syntax_theme(
-        "Pinel Blueberry Dark",
-        fg,
-        bg,
-        fg,
-        bg_surface,
-        gray,
-        purple,
-        blue,
-        cyan,
-        green,
-        yellow,
-        yellow,
-        fg,
-        blue,
-        cyan,
-        text_dim,
-    );
+    let syntax = SyntaxColors {
+        comment: gray,
+        keyword: purple,
+        function: blue,
+        type_name: cyan,
+        string: green,
+        number: yellow,
+        constant: yellow,
+        variable: fg,
+        property: blue,
+        operator: cyan,
+        punctuation: text_dim,
+    };
+    let syn = build_syntax_theme("Pinel Blueberry Dark", fg, bg, fg, bg_surface, &syntax);
 
     ThemeColors {
         bg_primary: bg_raised,
@@ -689,6 +966,12 @@ fn pinel_blueberry_dark() -> ThemeColors {
             blue,
             Color::from_rgba(0.647, 0.690, 0.906, 0.12),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -708,7 +991,7 @@ fn pinel_blueberry_light() -> ThemeColors {
     let bg_raised = Color::from_rgb(0.894, 0.906, 0.929); // #e4e7ee
     let bg_surface = Color::from_rgb(0.847, 0.863, 0.894); // #d8dbE4
     let fg = Color::from_rgb(0.298, 0.310, 0.412); // #4c4f69
-    let _red = Color::from_rgb(0.824, 0.059, 0.224); // #d20f39
+    let red = Color::from_rgb(0.824, 0.059, 0.224); // #d20f39
     let green = Color::from_rgb(0.251, 0.627, 0.169); // #40a02b
     let blue = Color::from_rgb(0.118, 0.400, 0.961); // #1e66f5
     let yellow = Color::from_rgb(0.875, 0.557, 0.114); // #df8e1d
@@ -725,24 +1008,20 @@ fn pinel_blueberry_light() -> ThemeColors {
     let border_subtle = Color::from_rgb(0.788, 0.808, 0.855); // #c9ceda
     let border_very_subtle = Color::from_rgb(0.847, 0.863, 0.894); // same as bg_surface
 
-    let syn = build_syntax_theme(
-        "Pinel Blueberry Light",
-        fg,
-        bg,
-        fg,
-        bg_surface,
-        gray,
-        purple,
-        blue,
-        cyan,
-        green,
-        yellow,
-        yellow,
-        fg,
-        blue,
-        cyan,
-        text_dim,
-    );
+    let syntax = SyntaxColors {
+        comment: gray,
+        keyword: purple,
+        function: blue,
+        type_name: cyan,
+        string: green,
+        number: yellow,
+        constant: yellow,
+        variable: fg,
+        property: blue,
+        operator: cyan,
+        punctuation: text_dim,
+    };
+    let syn = build_syntax_theme("Pinel Blueberry Light", fg, bg, fg, bg_surface, &syntax);
 
     ThemeColors {
         bg_primary: bg_raised,
@@ -775,6 +1054,12 @@ fn pinel_blueberry_light() -> ThemeColors {
             blue,
             Color::from_rgba(0.647, 0.690, 0.906, 0.14),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -805,24 +1090,20 @@ fn catppuccin_mocha() -> ThemeColors {
     let mantle = Color::from_rgb(0.094, 0.094, 0.145); // #181825
     let crust = Color::from_rgb(0.067, 0.067, 0.106); // #11111b
 
-    let syn = build_syntax_theme(
-        "Catppuccin Mocha",
-        text,
-        base,
-        rosewater,
-        surface0,
-        overlay2, // comments
-        mauve,    // keywords
-        blue,     // functions
-        yellow,   // types
-        green,    // strings
-        peach,    // numbers
-        peach,    // constants
-        text,     // variables
-        lavender, // properties
-        sky,      // operators
-        overlay2, // punctuation
-    );
+    let syntax = SyntaxColors {
+        comment: overlay2,
+        keyword: mauve,
+        function: blue,
+        type_name: yellow,
+        string: green,
+        number: peach,
+        constant: peach,
+        variable: text,
+        property: lavender,
+        operator: sky,
+        punctuation: overlay2,
+    };
+    let syn = build_syntax_theme("Catppuccin Mocha", text, base, rosewater, surface0, &syntax);
 
     ThemeColors {
         bg_primary: mantle,
@@ -855,6 +1136,12 @@ fn catppuccin_mocha() -> ThemeColors {
             blue,
             Color::from_rgba(surface0.r, surface0.g, surface0.b, 0.6),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: Color::from_rgb(0.953, 0.545, 0.659),
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -879,19 +1166,20 @@ fn gruvbox_dark() -> ThemeColors {
     let aqua = Color::from_rgb(0.557, 0.753, 0.486); // #8ec07c
     let orange = Color::from_rgb(0.996, 0.576, 0.027); // #fe8019
 
-    let syn = build_syntax_theme(
-        "Gruvbox", fg1, bg0, fg0, bg1, fg4,    // comments
-        red,    // keywords
-        green,  // functions - using aqua for distinction
-        yellow, // types
-        green,  // strings
-        purple, // numbers
-        orange, // constants
-        fg1,    // variables
-        blue,   // properties
-        aqua,   // operators
-        fg3,    // punctuation
-    );
+    let syntax = SyntaxColors {
+        comment: fg4,
+        keyword: red,
+        function: green,
+        type_name: yellow,
+        string: green,
+        number: purple,
+        constant: orange,
+        variable: fg1,
+        property: blue,
+        operator: aqua,
+        punctuation: fg3,
+    };
+    let syn = build_syntax_theme("Gruvbox", fg1, bg0, fg0, bg1, &syntax);
 
     ThemeColors {
         bg_primary: bg1,
@@ -924,6 +1212,12 @@ fn gruvbox_dark() -> ThemeColors {
             blue,
             Color::from_rgba(0.514, 0.647, 0.596, 0.14),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -943,26 +1237,22 @@ fn github_dark() -> ThemeColors {
     let purple = Color::from_rgb(0.827, 0.506, 0.976); // #d2a8ff
     let orange = Color::from_rgb(0.843, 0.537, 0.204); // #d18616 approx
     let cyan = Color::from_rgb(0.463, 0.808, 0.918); // #79c0ff approx
-    let _yellow = Color::from_rgb(0.882, 0.776, 0.369); // #e3b341 approx
+    let yellow = Color::from_rgb(0.882, 0.776, 0.369); // #e3b341 approx
 
-    let syn = build_syntax_theme(
-        "GitHub Dark",
-        fg1,
-        bg,
-        fg,
-        bg2,
-        fg2,
-        red,
-        purple,
-        cyan,
-        green,
-        orange,
-        orange,
-        fg1,
-        blue,
-        red,
-        fg3,
-    );
+    let syntax = SyntaxColors {
+        comment: fg2,
+        keyword: red,
+        function: purple,
+        type_name: cyan,
+        string: green,
+        number: orange,
+        constant: orange,
+        variable: fg1,
+        property: blue,
+        operator: red,
+        punctuation: fg3,
+    };
+    let syn = build_syntax_theme("GitHub Dark", fg1, bg, fg, bg2, &syntax);
 
     ThemeColors {
         bg_primary: bg2,
@@ -995,6 +1285,12 @@ fn github_dark() -> ThemeColors {
             blue,
             Color::from_rgba(0.310, 0.565, 0.961, 0.12),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -1011,16 +1307,26 @@ fn nord() -> ThemeColors {
     let frost1 = Color::from_rgb(0.533, 0.753, 0.816); // #88c0d0
     let frost2 = Color::from_rgb(0.506, 0.631, 0.757); // #81a1c1
     let frost3 = Color::from_rgb(0.369, 0.506, 0.675); // #5e81ac
-    let _aurora_r = Color::from_rgb(0.749, 0.380, 0.416); // #bf616a
+    let aurora_r = Color::from_rgb(0.749, 0.380, 0.416); // #bf616a
     let aurora_o = Color::from_rgb(0.816, 0.529, 0.439); // #d08770
-    let _aurora_y = Color::from_rgb(0.922, 0.796, 0.545); // #ebcb8b
+    let aurora_y = Color::from_rgb(0.922, 0.796, 0.545); // #ebcb8b
     let aurora_g = Color::from_rgb(0.639, 0.745, 0.549); // #a3be8c
     let aurora_p = Color::from_rgb(0.706, 0.557, 0.678); // #b48ead
 
-    let syn = build_syntax_theme(
-        "Nord", snow0, polar0, snow1, polar1, polar3, frost2, frost1, frost0, aurora_g, aurora_p,
-        aurora_o, snow0, frost3, frost2, polar3,
-    );
+    let syntax = SyntaxColors {
+        comment: polar3,
+        keyword: frost2,
+        function: frost1,
+        type_name: frost0,
+        string: aurora_g,
+        number: aurora_p,
+        constant: aurora_o,
+        variable: snow0,
+        property: frost3,
+        operator: frost2,
+        punctuation: polar3,
+    };
+    let syn = build_syntax_theme("Nord", snow0, polar0, snow1, polar1, &syntax);
 
     ThemeColors {
         bg_primary: polar1,
@@ -1053,6 +1359,12 @@ fn nord() -> ThemeColors {
             frost2,
             Color::from_rgba(0.533, 0.753, 0.816, 0.12),
         ),
+        accent: syntax.keyword,
+        success: aurora_g,
+        warning: aurora_y,
+        error: aurora_r,
+        info: frost1,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -1066,7 +1378,7 @@ fn tokyonight() -> ThemeColors {
     let fg_dark = Color::from_rgb(0.627, 0.686, 0.761); // #a9b1d6
     let comment = Color::from_rgb(0.337, 0.376, 0.502); // #565f89
     let red = Color::from_rgb(0.969, 0.471, 0.518); // #f7768e
-    let _green = Color::from_rgb(0.451, 0.839, 0.506); // #73daca approx 9ece6a
+    let green = Color::from_rgb(0.451, 0.839, 0.506); // #73daca approx 9ece6a
     let green2 = Color::from_rgb(0.620, 0.808, 0.416); // #9ece6a
     let blue = Color::from_rgb(0.486, 0.631, 0.984); // #7aa2f7
     let blue2 = Color::from_rgb(0.478, 0.718, 0.957); // #7dcfff
@@ -1074,27 +1386,23 @@ fn tokyonight() -> ThemeColors {
     #[allow(clippy::approx_constant)] // 0.318 is an intentional color value, not FRAC_1_PI
     let orange = Color::from_rgb(1.0, 0.608, 0.318); // #ff9e64
 
-    let _yellow = Color::from_rgb(0.878, 0.769, 0.459); // #e0af68
+    let yellow = Color::from_rgb(0.878, 0.769, 0.459); // #e0af68
     let cyan = Color::from_rgb(0.486, 0.863, 0.871); // #7dcfff approx
 
-    let syn = build_syntax_theme(
-        "TokyoNight",
-        fg,
-        bg,
-        fg,
-        bg1,
+    let syntax = SyntaxColors {
         comment,
-        purple,
-        blue,
-        blue2,
-        green2,
-        orange,
-        orange,
-        fg,
-        cyan,
-        red,
-        comment,
-    );
+        keyword: purple,
+        function: blue,
+        type_name: blue2,
+        string: green2,
+        number: orange,
+        constant: orange,
+        variable: fg,
+        property: cyan,
+        operator: red,
+        punctuation: comment,
+    };
+    let syn = build_syntax_theme("TokyoNight", fg, bg, fg, bg1, &syntax);
 
     ThemeColors {
         bg_primary: bg1,
@@ -1127,6 +1435,12 @@ fn tokyonight() -> ThemeColors {
             blue,
             Color::from_rgba(0.486, 0.631, 0.984, 0.12),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
@@ -1147,10 +1461,20 @@ fn ayu_dark() -> ThemeColors {
     let purple = Color::from_rgb(0.827, 0.639, 0.925); // #d2a6ff
     let cyan = Color::from_rgb(0.588, 0.875, 0.816); // #95e6cb
 
-    let syn = build_syntax_theme(
-        "Ayu Dark", fg, bg, fg, bg2, comment, orange, blue, cyan, green, purple, orange, fg,
-        yellow, red, comment,
-    );
+    let syntax = SyntaxColors {
+        comment,
+        keyword: orange,
+        function: blue,
+        type_name: cyan,
+        string: green,
+        number: purple,
+        constant: orange,
+        variable: fg,
+        property: yellow,
+        operator: red,
+        punctuation: comment,
+    };
+    let syn = build_syntax_theme("Ayu Dark", fg, bg, fg, bg2, &syntax);
 
     ThemeColors {
         bg_primary: bg2,
@@ -1183,128 +1507,128 @@ fn ayu_dark() -> ThemeColors {
             blue,
             Color::from_rgba(0.224, 0.651, 0.925, 0.12),
         ),
+        accent: syntax.keyword,
+        success: green,
+        warning: yellow,
+        error: red,
+        info: blue,
+        syntax,
         syntax_theme: syn,
     }
 }
 
 /// Helper to build a syntax theme from key colors.
-#[allow(clippy::too_many_arguments)]
+/// The scope rules for `c`. `fg` colours bold and italic markup.
+fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
+    let none = FontStyle::empty();
+    let italic = FontStyle::ITALIC;
+    let bold = FontStyle::BOLD;
+
+    vec![
+        scope_item(
+            "comment, comment.line, comment.block, punctuation.definition.comment",
+            c.comment,
+            italic,
+        ),
+        scope_item(
+            "keyword, keyword.control, keyword.operator.logical, storage.type, storage.modifier",
+            c.keyword,
+            none,
+        ),
+        scope_item(
+            "entity.name.function, support.function, meta.function-call",
+            c.function,
+            none,
+        ),
+        scope_item(
+            "entity.name.type, entity.name.class, support.type, support.class",
+            c.type_name,
+            none,
+        ),
+        scope_item(
+            "string, string.quoted, punctuation.definition.string",
+            c.string,
+            none,
+        ),
+        scope_item(
+            "constant.numeric, constant.numeric.integer, constant.numeric.float",
+            c.number,
+            none,
+        ),
+        scope_item(
+            "constant.language, constant.language.boolean",
+            c.constant,
+            italic,
+        ),
+        scope_item("constant.other, variable.other.constant", c.constant, none),
+        scope_item(
+            "variable, variable.other, variable.parameter",
+            c.variable,
+            none,
+        ),
+        scope_item(
+            "variable.other.property, variable.other.member, support.variable.property",
+            c.property,
+            none,
+        ),
+        scope_item(
+            "keyword.operator, keyword.operator.assignment, punctuation.accessor",
+            c.operator,
+            none,
+        ),
+        scope_item(
+            "punctuation, punctuation.section, punctuation.separator, meta.brace",
+            c.punctuation,
+            none,
+        ),
+        scope_item(
+            "entity.name.tag, punctuation.definition.tag",
+            c.keyword,
+            none,
+        ),
+        scope_item("entity.other.attribute-name", c.type_name, italic),
+        scope_item(
+            "entity.name.namespace, entity.name.module",
+            c.property,
+            none,
+        ),
+        scope_item(
+            "entity.name.macro, support.function.macro",
+            c.function,
+            bold,
+        ),
+        scope_item(
+            "storage.modifier.lifetime, entity.name.lifetime",
+            c.operator,
+            italic,
+        ),
+        scope_item("constant.character.escape", c.constant, none),
+        scope_item("string.regexp", c.constant, none),
+        scope_item(
+            "meta.decorator, meta.annotation, punctuation.decorator",
+            c.constant,
+            italic,
+        ),
+        scope_item("markup.heading, entity.name.section", c.function, bold),
+        scope_item("markup.bold", fg, bold),
+        scope_item("markup.italic", fg, italic),
+        scope_item("markup.underline.link, string.other.link", c.property, none),
+        scope_item("markup.inserted", c.string, none),
+        scope_item("markup.deleted", c.operator, none),
+        scope_item("markup.changed", c.type_name, none),
+        scope_item("invalid, invalid.illegal", c.operator, none),
+    ]
+}
+
 fn build_syntax_theme(
     name: &str,
     fg: Color,
     bg: Color,
     caret: Color,
     line_hl: Color,
-    comment_c: Color,
-    keyword_c: Color,
-    function_c: Color,
-    type_c: Color,
-    string_c: Color,
-    number_c: Color,
-    constant_c: Color,
-    variable_c: Color,
-    property_c: Color,
-    operator_c: Color,
-    punctuation_c: Color,
+    syntax: &SyntaxColors,
 ) -> SynTheme {
-    let none = FontStyle::empty();
-    let italic = FontStyle::ITALIC;
-    let bold = FontStyle::BOLD;
-
-    let scopes = vec![
-        scope_item(
-            "comment, comment.line, comment.block, punctuation.definition.comment",
-            comment_c,
-            italic,
-        ),
-        scope_item(
-            "keyword, keyword.control, keyword.operator.logical, storage.type, storage.modifier",
-            keyword_c,
-            none,
-        ),
-        scope_item(
-            "entity.name.function, support.function, meta.function-call",
-            function_c,
-            none,
-        ),
-        scope_item(
-            "entity.name.type, entity.name.class, support.type, support.class",
-            type_c,
-            none,
-        ),
-        scope_item(
-            "string, string.quoted, punctuation.definition.string",
-            string_c,
-            none,
-        ),
-        scope_item(
-            "constant.numeric, constant.numeric.integer, constant.numeric.float",
-            number_c,
-            none,
-        ),
-        scope_item(
-            "constant.language, constant.language.boolean",
-            constant_c,
-            italic,
-        ),
-        scope_item("constant.other, variable.other.constant", constant_c, none),
-        scope_item(
-            "variable, variable.other, variable.parameter",
-            variable_c,
-            none,
-        ),
-        scope_item(
-            "variable.other.property, variable.other.member, support.variable.property",
-            property_c,
-            none,
-        ),
-        scope_item(
-            "keyword.operator, keyword.operator.assignment, punctuation.accessor",
-            operator_c,
-            none,
-        ),
-        scope_item(
-            "punctuation, punctuation.section, punctuation.separator, meta.brace",
-            punctuation_c,
-            none,
-        ),
-        scope_item(
-            "entity.name.tag, punctuation.definition.tag",
-            keyword_c,
-            none,
-        ),
-        scope_item("entity.other.attribute-name", type_c, italic),
-        scope_item(
-            "entity.name.namespace, entity.name.module",
-            property_c,
-            none,
-        ),
-        scope_item(
-            "entity.name.macro, support.function.macro",
-            function_c,
-            bold,
-        ),
-        scope_item(
-            "storage.modifier.lifetime, entity.name.lifetime",
-            operator_c,
-            italic,
-        ),
-        scope_item("constant.character.escape", constant_c, none),
-        scope_item("string.regexp", constant_c, none),
-        scope_item(
-            "meta.decorator, meta.annotation, punctuation.decorator",
-            constant_c,
-            italic,
-        ),
-        scope_item("markup.heading, entity.name.section", function_c, bold),
-        scope_item("markup.bold", fg, bold),
-        scope_item("markup.italic", fg, italic),
-        scope_item("markup.underline.link, string.other.link", property_c, none),
-        scope_item("markup.inserted", string_c, none),
-        scope_item("markup.deleted", operator_c, none),
-        scope_item("markup.changed", type_c, none),
-        scope_item("invalid, invalid.illegal", operator_c, none),
-    ];
+    let scopes = syntax_scopes(syntax, fg);
 
     SynTheme {
         name: Some(name.to_string()),
@@ -1429,6 +1753,148 @@ mod tests {
         let theme = ThemeColors::from_lua_theme(&lua);
         assert_eq!(theme.bg_editor, parse_hex_color("#102030")?);
         Ok(())
+    }
+
+    #[test]
+    fn test_tokens_names_are_unique_and_resolve() {
+        let theme = ThemeColors::default();
+        let mut seen = std::collections::HashSet::new();
+        for token in TOKENS {
+            assert!(seen.insert(token.name), "duplicate token {}", token.name);
+            assert!(
+                theme.token(token.name).is_some(),
+                "{} doesn't resolve",
+                token.name
+            );
+            assert!(!token.description.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_set_token_updates_value() -> Result<(), String> {
+        let mut theme = ThemeColors::default();
+        let red = Color::from_rgb8(255, 0, 0);
+        for token in TOKENS {
+            theme.set_token(token.name, red)?;
+            assert_eq!(theme.token(token.name), Some(red), "{}", token.name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_set_token_unknown_name_suggests_closest() {
+        let mut theme = ThemeColors::default();
+        let err = theme.set_token("tab.activ.background", Color::BLACK).err().unwrap_or_default();
+        assert!(err.contains("did you mean tab.active.background?"), "{err}");
+    }
+
+    #[test]
+    fn test_closest_token_ignores_unrelated_names() {
+        assert_eq!(closest_token("completely.different"), None);
+        assert_eq!(closest_token("syntax.strng"), Some("syntax.string"));
+    }
+
+    #[test]
+    fn test_edit_distance_basics() {
+        assert_eq!(edit_distance("", ""), 0);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("abc", "abd"), 1);
+        assert_eq!(edit_distance("abc", ""), 3);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn test_set_token_syntax_rebuilds_highlighting() -> Result<(), String> {
+        let mut theme = builtin_theme("Nord");
+        let red = Color::from_rgb8(255, 0, 0);
+        theme.set_token("syntax.string", red)?;
+
+        let string_rule = theme
+            .syntax_theme
+            .scopes
+            .iter()
+            .find(|item| format!("{:?}", item.scope).contains("string.quoted"))
+            .ok_or("no string rule")?;
+        assert_eq!(string_rule.style.foreground, Some(to_syn(red)));
+        assert_eq!(theme.syntax_theme.name.as_deref(), Some("Nord"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_set_named_color_accepts_legacy_names() -> Result<(), String> {
+        let mut theme = ThemeColors::default();
+        let red = Color::from_rgb8(255, 0, 0);
+        theme.set_named_color("bg_primary", red)?;
+        theme.set_named_color("editor.text_color", red)?;
+        assert_eq!(theme.bg_primary, red);
+        assert_eq!(theme.editor_style.text_color, red);
+        Ok(())
+    }
+
+    #[test]
+    fn test_legacy_token_name_targets_exist() {
+        let theme = ThemeColors::default();
+        for old in [
+            "bg_primary",
+            "bg_secondary",
+            "bg_editor",
+            "bg_tab_active",
+            "bg_tab_inactive",
+            "bg_status_bar",
+            "bg_tab_bar",
+            "bg_hover",
+            "bg_pressed",
+            "bg_drag_handle",
+            "text_primary",
+            "text_secondary",
+            "text_muted",
+            "text_dim",
+            "text_placeholder",
+            "border_subtle",
+            "border_very_subtle",
+            "shadow_dark",
+            "shadow_light",
+            "editor.text_color",
+            "editor.gutter_background",
+            "editor.gutter_border",
+            "editor.line_number_color",
+            "editor.line_number_active_color",
+            "editor.scrollbar_background",
+            "editor.scroller_color",
+            "editor.current_line_highlight",
+        ] {
+            let new = legacy_token_name(old).unwrap_or("missing");
+            assert!(theme.token(new).is_some(), "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn test_from_palette_uses_palette_slots() -> Result<(), String> {
+        use crate::config::theme_manager::ThemeColors as LuaTheme;
+
+        let mut palette = Palette::from_lua(&LuaTheme::default());
+        palette.purple = parse_hex_color("#ff00ff")?;
+        palette.bg2 = parse_hex_color("#010203")?;
+        let theme = ThemeColors::from_palette("Test", &palette);
+        assert_eq!(theme.syntax.keyword, palette.purple);
+        assert_eq!(theme.accent, palette.purple);
+        assert_eq!(theme.bg_editor, palette.bg2);
+        assert_eq!(theme.editor_style.background, palette.bg2);
+        assert_eq!(theme.syntax_theme.name.as_deref(), Some("Test"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_builtin_themes_status_colours_are_distinct() {
+        for name in BUILTIN_THEMES {
+            let t = builtin_theme(name);
+            let status = [t.success, t.warning, t.error, t.info];
+            for (i, a) in status.iter().enumerate() {
+                for b in &status[i + 1..] {
+                    assert_ne!(a, b, "{name} reuses a status colour");
+                }
+            }
+        }
     }
 
     #[test]
