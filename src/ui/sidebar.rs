@@ -382,7 +382,7 @@ pub fn view_sidebar<'a>(
         .height(Length::Fill)
         .padding(iced::Padding {
             top: SPACE_2,
-            right: 2.0,
+            right: SPACE_1,
             bottom: 2.0,
             left: SPACE_1,
         })
@@ -534,14 +534,20 @@ fn tree_row<'a>(
     selected: bool,
     on_press: Message,
 ) -> iced::widget::Button<'a, Message> {
+    // A button lays its content out from the top, so the row is centred
+    // in a full-height container to sit in the middle of the highlight.
     button(
-        row![
-            Space::new().width(Length::Fixed(indent_width)),
-            icon_widget(icon),
-            text(name).size(TEXT_MD).wrapping(iced::widget::text::Wrapping::None),
-        ]
-        .spacing(TREE_ROW_SPACING)
-        .align_y(iced::Alignment::Center),
+        container(
+            row![
+                Space::new().width(Length::Fixed(indent_width)),
+                icon_widget(icon),
+                text(name).size(TEXT_MD).wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(TREE_ROW_SPACING)
+            .align_y(iced::Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_y(iced::alignment::Vertical::Center),
     )
     .style(tree_row_style(selected))
     .on_press(on_press)
