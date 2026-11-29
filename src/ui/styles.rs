@@ -142,7 +142,7 @@ pub fn tree_row_style(selected: bool) -> impl Fn(&Theme, ButtonStatus) -> Button
                 } else {
                     0.14
                 },
-                ..ACCENT_PURPLE
+                ..colors.accent
             })
         } else {
             match status {
