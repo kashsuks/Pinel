@@ -1373,7 +1373,9 @@ mod tests {
         let err = check_builtin_theme_name("Nrod").err().unwrap_or_default();
         assert!(err.contains("\"Nrod\""), "{err}");
         assert!(err.contains("Nord"), "{err}");
+    }
 
+    #[test]
     fn test_parse_hex_color_rejects_non_ascii_without_panicking() {
         // 6 bytes long, but byte 2 falls inside the 'é'.
         assert!(parse_hex_color("aé123").is_err());
