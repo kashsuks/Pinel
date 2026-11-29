@@ -264,17 +264,18 @@ fn activity_button<'a>(
     message: Message,
     is_active: bool,
 ) -> Element<'a, Message> {
-    use crate::{theme::ACCENT_PURPLE, ui::codicon};
+    use crate::{theme::theme, ui::codicon};
 
+    let accent = theme().accent;
     let icon_color = if is_active {
-        ACCENT_PURPLE
+        accent
     } else {
         iced::Color::from_rgba(1.0, 1.0, 1.0, 0.35)
     };
     let bg = if is_active {
         iced::Color {
             a: ACTIVITY_ACTIVE_TINT,
-            ..ACCENT_PURPLE
+            ..accent
         }
     } else {
         iced::Color::TRANSPARENT

@@ -76,66 +76,6 @@ pub const RADIUS_SM: f32 = 6.0;
 pub const RADIUS_LG: f32 = 10.0;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// PALETTE – Generic color slots.  Swap these values to re-theme the editor.
-// ═══════════════════════════════════════════════════════════════════════════
-
-// Accent Colours
-#[allow(dead_code)]
-pub const ACCENT_WARM_1: Color = Color::from_rgb(0.961, 0.878, 0.863); // #f5e0dc
-#[allow(dead_code)]
-pub const ACCENT_WARM_2: Color = Color::from_rgb(0.949, 0.804, 0.804); // #f2cdcd
-#[allow(dead_code)]
-pub const ACCENT_PINK: Color = Color::from_rgb(0.961, 0.761, 0.906); // #f5c2e7
-pub const ACCENT_PURPLE: Color = Color::from_rgb(0.796, 0.651, 0.969); // #cba6f7
-#[allow(dead_code)]
-pub const ACCENT_RED: Color = Color::from_rgb(0.953, 0.545, 0.659); // #f38ba8
-#[allow(dead_code)]
-pub const ACCENT_DARK_RED: Color = Color::from_rgb(0.922, 0.627, 0.675); // #eba0ac
-#[allow(dead_code)]
-pub const ACCENT_ORANGE: Color = Color::from_rgb(0.980, 0.702, 0.529); // #fab387
-#[allow(dead_code)]
-pub const ACCENT_YELLOW: Color = Color::from_rgb(0.976, 0.886, 0.686); // #f9e2af
-#[allow(dead_code)]
-pub const ACCENT_GREEN: Color = Color::from_rgb(0.651, 0.890, 0.631); // #a6e3a1
-#[allow(dead_code)]
-pub const ACCENT_TEAL: Color = Color::from_rgb(0.580, 0.886, 0.835); // #94e2d5
-#[allow(dead_code)]
-pub const ACCENT_SKY: Color = Color::from_rgb(0.537, 0.863, 0.922); // #89dceb
-#[allow(dead_code)]
-pub const ACCENT_MID_BLUE: Color = Color::from_rgb(0.455, 0.780, 0.925); // #74c7ec
-pub const ACCENT_BLUE: Color = Color::from_rgb(0.537, 0.706, 0.980); // #89b4fa
-pub const ACCENT_SOFT_BLUE: Color = Color::from_rgb(0.706, 0.745, 0.996); // #b4befe
-
-// Text hierarchy
-#[allow(dead_code)]
-pub const TEXT_1: Color = Color::from_rgb(0.804, 0.839, 0.957); // #cdd6f4
-#[allow(dead_code)]
-pub const TEXT_2: Color = Color::from_rgb(0.729, 0.761, 0.871); // #bac2de
-#[allow(dead_code)]
-pub const TEXT_3: Color = Color::from_rgb(0.651, 0.678, 0.784); // #a6adc8
-
-// Overlay Layers
-#[allow(dead_code)]
-pub const OVERLAY_3: Color = Color::from_rgb(0.576, 0.600, 0.698); // #9399b2
-pub const OVERLAY_2: Color = Color::from_rgb(0.498, 0.518, 0.612); // #7f849c
-#[allow(dead_code)]
-pub const OVERLAY_1: Color = Color::from_rgb(0.424, 0.439, 0.525); // #6c7086
-
-// Surface Layers
-#[allow(dead_code)]
-pub const SURFACE_3: Color = Color::from_rgb(0.345, 0.357, 0.439); // #585b70
-pub const SURFACE_2: Color = Color::from_rgb(0.271, 0.278, 0.353); // #45475a
-#[allow(dead_code)]
-pub const SURFACE_1: Color = Color::from_rgb(0.192, 0.196, 0.267); // #313244
-
-// Background Layers
-pub const BG_BASE: Color = Color::from_rgb(0.118, 0.118, 0.180); // #1e1e2e
-#[allow(dead_code)]
-pub const BG_MANTLE: Color = Color::from_rgb(0.094, 0.094, 0.145); // #181825
-#[allow(dead_code)]
-pub const BG_CRUST: Color = Color::from_rgb(0.067, 0.067, 0.106); // #11111b
-
-// ═══════════════════════════════════════════════════════════════════════════
 // ThemeColors – the struct the rest of the app consumes
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -196,6 +136,8 @@ pub struct ThemeColors {
     pub shadow_light: Color,
     /// Main accent: active indicators, focused controls, primary buttons.
     pub accent: Color,
+    /// Text and icons drawn on top of `accent`.
+    pub on_accent: Color,
     /// Success state, e.g. "saved", passing checks.
     pub success: Color,
     /// Warning state.
@@ -237,131 +179,6 @@ fn scope_item(scope_str: &str, fg: Color, style: FontStyle) -> ThemeItem {
             background: None,
             font_style: Some(style),
         },
-    }
-}
-
-#[allow(dead_code)]
-fn build_palette_syntax_theme() -> SynTheme {
-    let none = FontStyle::empty();
-    let italic = FontStyle::ITALIC;
-    let bold = FontStyle::BOLD;
-
-    let scopes = vec![
-        scope_item(
-            "comment, comment.line, comment.block, punctuation.definition.comment",
-            OVERLAY_2,
-            italic,
-        ),
-        scope_item(
-            "keyword, keyword.control, keyword.operator.logical, storage.type, storage.modifier",
-            ACCENT_PURPLE,
-            none,
-        ),
-        scope_item(
-            "entity.name.function, support.function, meta.function-call",
-            ACCENT_BLUE,
-            none,
-        ),
-        scope_item(
-            "entity.name.type, entity.name.class, support.type, support.class",
-            ACCENT_YELLOW,
-            none,
-        ),
-        scope_item(
-            "string, string.quoted, punctuation.definition.string",
-            ACCENT_GREEN,
-            none,
-        ),
-        scope_item(
-            "constant.numeric, constant.numeric.integer, constant.numeric.float",
-            ACCENT_ORANGE,
-            none,
-        ),
-        scope_item(
-            "constant.language, constant.language.boolean",
-            ACCENT_ORANGE,
-            italic,
-        ),
-        scope_item(
-            "constant.other, variable.other.constant",
-            ACCENT_ORANGE,
-            none,
-        ),
-        scope_item("variable, variable.other, variable.parameter", TEXT_1, none),
-        scope_item(
-            "variable.other.property, variable.other.member, support.variable.property",
-            ACCENT_SOFT_BLUE,
-            none,
-        ),
-        scope_item(
-            "keyword.operator, keyword.operator.assignment, punctuation.accessor",
-            ACCENT_SKY,
-            none,
-        ),
-        scope_item(
-            "punctuation, punctuation.section, punctuation.separator, meta.brace",
-            OVERLAY_3,
-            none,
-        ),
-        scope_item(
-            "entity.name.tag, punctuation.definition.tag",
-            ACCENT_PURPLE,
-            none,
-        ),
-        scope_item("entity.other.attribute-name", ACCENT_YELLOW, italic),
-        scope_item(
-            "entity.name.namespace, entity.name.module",
-            ACCENT_WARM_1,
-            none,
-        ),
-        scope_item(
-            "entity.name.macro, support.function.macro",
-            ACCENT_TEAL,
-            bold,
-        ),
-        scope_item(
-            "storage.modifier.lifetime, entity.name.lifetime",
-            ACCENT_DARK_RED,
-            italic,
-        ),
-        scope_item("constant.character.escape", ACCENT_PINK, none),
-        scope_item("string.regexp", ACCENT_ORANGE, none),
-        scope_item(
-            "meta.decorator, meta.annotation, punctuation.decorator",
-            ACCENT_ORANGE,
-            italic,
-        ),
-        scope_item("markup.heading, entity.name.section", ACCENT_BLUE, bold),
-        scope_item("markup.bold", TEXT_1, bold),
-        scope_item("markup.italic", TEXT_1, italic),
-        scope_item(
-            "markup.underline.link, string.other.link",
-            ACCENT_MID_BLUE,
-            none,
-        ),
-        scope_item("markup.inserted", ACCENT_GREEN, none),
-        scope_item("markup.deleted", ACCENT_RED, none),
-        scope_item("markup.changed", ACCENT_YELLOW, none),
-        scope_item("invalid, invalid.illegal", ACCENT_RED, none),
-    ];
-
-    SynTheme {
-        name: Some("Palette".to_string()),
-        author: None,
-        settings: ThemeSettings {
-            foreground: Some(to_syn(TEXT_1)),
-            background: Some(to_syn(BG_BASE)),
-            caret: Some(to_syn(ACCENT_WARM_1)),
-            line_highlight: Some(to_syn(SURFACE_1)),
-            selection: Some(SynColor {
-                r: 137,
-                g: 180,
-                b: 250,
-                a: 77,
-            }), // ACCENT_BLUE @ 0.3
-            ..ThemeSettings::default()
-        },
-        scopes,
     }
 }
 
@@ -473,6 +290,7 @@ impl ThemeColors {
             shadow_dark: Color::from_rgba(p.bg0.r, p.bg0.g, p.bg0.b, 0.5),
             shadow_light: Color::from_rgba(p.bg5.r, p.bg5.g, p.bg5.b, 0.08),
             accent: syntax.keyword,
+            on_accent: readable_on(syntax.keyword),
             success: p.green,
             warning: p.yellow,
             error: p.red,
@@ -619,12 +437,34 @@ pub fn iced_theme(colors: &ThemeColors) -> iced::Theme {
         iced::theme::Palette {
             background: colors.bg_primary,
             text: colors.text_primary,
-            primary: ACCENT_PURPLE,
-            success: ACCENT_GREEN,
-            warning: ACCENT_YELLOW,
-            danger: ACCENT_RED,
+            primary: colors.accent,
+            success: colors.success,
+            warning: colors.warning,
+            danger: colors.error,
         },
     )
+}
+
+/// Dark or light text, whichever reads better on `background`.
+///
+/// Uses WCAG relative luminance: backgrounds lighter than about mid-grey get
+/// near-black text, darker ones get white.
+pub fn readable_on(background: Color) -> Color {
+    fn linear(c: f32) -> f32 {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let luminance = 0.2126 * linear(background.r)
+        + 0.7152 * linear(background.g)
+        + 0.0722 * linear(background.b);
+    if luminance > 0.179 {
+        Color::from_rgb(0.067, 0.067, 0.106)
+    } else {
+        Color::WHITE
+    }
 }
 
 /// Parses `#RRGGBB` or `#RRGGBBAA` (the `#` is optional) into a colour.
@@ -723,6 +563,7 @@ theme_tokens! {
     "shadow.dark" => shadow_dark: "Drop shadows",
     "shadow.light" => shadow_light: "Soft glows and highlights",
     "accent.primary" => accent: "Active indicators, focused controls, primary buttons",
+    "accent.foreground" => on_accent: "Text and icons on top of the accent colour",
     "status.success" => success: "Success messages and states",
     "status.warning" => warning: "Warnings",
     "status.error" => error: "Errors",
@@ -967,6 +808,7 @@ fn pinel_blueberry_dark() -> ThemeColors {
             Color::from_rgba(0.647, 0.690, 0.906, 0.12),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1055,6 +897,7 @@ fn pinel_blueberry_light() -> ThemeColors {
             Color::from_rgba(0.647, 0.690, 0.906, 0.14),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1137,6 +980,7 @@ fn catppuccin_mocha() -> ThemeColors {
             Color::from_rgba(surface0.r, surface0.g, surface0.b, 0.6),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: Color::from_rgb(0.953, 0.545, 0.659),
@@ -1213,6 +1057,7 @@ fn gruvbox_dark() -> ThemeColors {
             Color::from_rgba(0.514, 0.647, 0.596, 0.14),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1286,6 +1131,7 @@ fn github_dark() -> ThemeColors {
             Color::from_rgba(0.310, 0.565, 0.961, 0.12),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1360,6 +1206,7 @@ fn nord() -> ThemeColors {
             Color::from_rgba(0.533, 0.753, 0.816, 0.12),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: aurora_g,
         warning: aurora_y,
         error: aurora_r,
@@ -1436,6 +1283,7 @@ fn tokyonight() -> ThemeColors {
             Color::from_rgba(0.486, 0.631, 0.984, 0.12),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1508,6 +1356,7 @@ fn ayu_dark() -> ThemeColors {
             Color::from_rgba(0.224, 0.651, 0.925, 0.12),
         ),
         accent: syntax.keyword,
+        on_accent: readable_on(syntax.keyword),
         success: green,
         warning: yellow,
         error: red,
@@ -1894,6 +1743,47 @@ mod tests {
                     assert_ne!(a, b, "{name} reuses a status colour");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn test_readable_on_picks_dark_text_on_light_background() {
+        assert_eq!(
+            readable_on(Color::WHITE),
+            Color::from_rgb(0.067, 0.067, 0.106)
+        );
+        assert_eq!(
+            readable_on(Color::from_rgb(0.796, 0.651, 0.969)),
+            readable_on(Color::WHITE)
+        );
+    }
+
+    #[test]
+    fn test_readable_on_picks_white_on_dark_background() {
+        assert_eq!(readable_on(Color::BLACK), Color::WHITE);
+        assert_eq!(
+            readable_on(Color::from_rgb(0.533, 0.224, 0.937)),
+            Color::WHITE
+        );
+    }
+
+    #[test]
+    fn test_builtin_themes_on_accent_matches_accent() {
+        for name in BUILTIN_THEMES {
+            let t = builtin_theme(name);
+            assert_eq!(t.on_accent, readable_on(t.accent), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_iced_theme_uses_theme_accent_and_status() {
+        for name in BUILTIN_THEMES {
+            let colors = builtin_theme(name);
+            let palette = iced_theme(&colors).palette();
+            assert_eq!(palette.primary, colors.accent, "{name}");
+            assert_eq!(palette.success, colors.success, "{name}");
+            assert_eq!(palette.warning, colors.warning, "{name}");
+            assert_eq!(palette.danger, colors.error, "{name}");
         }
     }
 

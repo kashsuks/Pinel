@@ -24,9 +24,7 @@ use crate::{
         lsp::diagnostic_counts,
     },
     message::Message,
-    theme::{
-        theme, ACCENT_PURPLE, ICON_SIZE, RADIUS_SM, SPACE_2, SPACE_3, TEXT_MD, TEXT_SM, TEXT_XS,
-    },
+    theme::{theme, ICON_SIZE, RADIUS_SM, SPACE_2, SPACE_3, TEXT_MD, TEXT_SM, TEXT_XS},
     ui::{
         change_color,
         codicon::{self, Codicon},
@@ -476,7 +474,7 @@ impl canvas::Program<Message> for JoinedTab {
             &accent,
             canvas::Stroke::default()
                 .with_width(TAB_ACCENT_WIDTH)
-                .with_color(ACCENT_PURPLE)
+                .with_color(theme().accent)
                 .with_line_cap(canvas::LineCap::Round),
         );
         vec![frame.into_geometry()]

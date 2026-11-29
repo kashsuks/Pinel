@@ -132,45 +132,36 @@ return {{
         Ok(Self::parse_lua(content).0)
     }
 
-    /// Parses `theme.lua`, returning the palette plus a warning for every
-    /// line that was ignored: unknown keys, invalid colours and lines that
-    /// aren't `key = "value"`. Warnings are prefixed with `theme.lua:<line>:`.
+    /// Runs `theme.lua` in a restricted Lua engine (no files, no programs)
+    /// and reads the table it returns. Any valid Lua works: one-line tables,
+    /// local variables, computed values.
+    ///
+    /// Returns the palette plus a warning for everything that was ignored:
+    /// script errors, unknown keys and invalid colours. Ignored values keep
+    /// their default.
     pub fn parse_lua(content: &str) -> (Self, Vec<String>) {
         let mut theme = Self::default();
         let mut warnings = Vec::new();
 
-        for (index, raw_line) in content.lines().enumerate() {
-            let line_no = index + 1;
-            let line = raw_line.trim();
-            if line.is_empty() || line.starts_with("--") || line == "return {" || line == "}" {
-                continue;
-            }
+        let mut entries = match eval_theme_entries(content, &mut warnings) {
+            Ok(entries) => entries,
+            Err(err) => {
+                warnings.push(err);
+                return (theme, warnings);
+            },
+        };
+        // Lua tables have no order; sort so warnings are stable.
+        entries.sort();
 
-            let Some((key, value)) = line.split_once('=') else {
-                warnings.push(format!(
-                    "theme.lua:{line_no}: expected `key = \"#RRGGBB\"`, got `{line}`"
-                ));
-                continue;
-            };
-
-            let key = key.trim();
-            let value = value
-                .trim()
-                .trim_end_matches(',')
-                .trim_matches('"')
-                .trim_matches('\'')
-                .to_string();
-
-            let Some(slot) = theme.slot_mut(key) else {
-                warnings.push(format!("theme.lua:{line_no}: unknown colour `{key}`"));
+        for (key, value) in entries {
+            let Some(slot) = theme.slot_mut(&key) else {
+                warnings.push(format!("theme.lua: unknown colour `{key}`"));
                 continue;
             };
-
             if let Err(err) = crate::theme::parse_hex_color(&value) {
-                warnings.push(format!("theme.lua:{line_no}: `{key}`: {err}"));
+                warnings.push(format!("theme.lua: `{key}`: {err}"));
                 continue;
             }
-
             *slot = value;
         }
 
@@ -209,6 +200,62 @@ return {{
             _ => return None,
         })
     }
+}
+
+/// Runs `content` in a restricted engine and returns the `key = "value"`
+/// string pairs of the table it returns. Entries that aren't string pairs
+/// are skipped with a warning. The engine is dropped before returning, so
+/// nothing Lua-owned escapes.
+fn eval_theme_entries(
+    content: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let lua = crate::scripting::restricted_lua().map_err(|e| format!("theme.lua: {e}"))?;
+    let value: mlua::Value = lua
+        .load(content)
+        .set_name("=theme.lua")
+        .eval()
+        .map_err(|e| crate::scripting::lua_error_message(&e))?;
+    let table = match value {
+        mlua::Value::Table(table) => table,
+        mlua::Value::Nil => {
+            return Err("theme.lua: the file must `return { ... }` a table".to_string())
+        },
+        other => {
+            return Err(format!(
+                "theme.lua: expected the file to return a table, got a {}",
+                other.type_name()
+            ))
+        },
+    };
+
+    let mut entries = Vec::new();
+    for pair in table.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = match pair {
+            Ok(pair) => pair,
+            Err(err) => {
+                warnings.push(format!("theme.lua: {err}"));
+                continue;
+            },
+        };
+        let Some(key) = lua_text(&key) else {
+            warnings.push(format!("theme.lua: ignored non-text key {key:?}"));
+            continue;
+        };
+        let Some(value) = lua_text(&value) else {
+            warnings.push(format!(
+                "theme.lua: `{key}` should be a colour string like \"#1e1e2e\""
+            ));
+            continue;
+        };
+        entries.push((key, value));
+    }
+    Ok(entries)
+}
+
+/// `value` as a Rust string if it's a Lua string.
+fn lua_text(value: &mlua::Value) -> Option<String> {
+    value.as_string().and_then(|s| s.to_str().ok()).map(|s| s.to_string())
 }
 
 pub fn get_config_dir() -> PathBuf {
@@ -302,13 +349,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_lua_reports_unknown_keys_with_line_numbers() {
+    fn test_parse_lua_reports_unknown_keys() {
         let content = "return {\n    bsae = \"#000000\",\n    teal = \"#123456\",\n}\n";
         let (theme, warnings) = ThemeColors::parse_lua(content);
         assert_eq!(theme.teal, "#123456");
         assert_eq!(
             warnings,
-            vec!["theme.lua:2: unknown colour `bsae`".to_string()]
+            vec!["theme.lua: unknown colour `bsae`".to_string()]
         );
     }
 
@@ -319,19 +366,64 @@ mod tests {
         assert_eq!(theme.base, ThemeColors::default().base);
         assert_eq!(warnings.len(), 1);
         assert!(
-            warnings[0].starts_with("theme.lua:2: `base`:"),
+            warnings[0].starts_with("theme.lua: `base`:"),
             "{warnings:?}"
         );
     }
 
     #[test]
-    fn test_parse_lua_unreadable_line_warns() {
-        let (_, warnings) = ThemeColors::parse_lua("return { base \"#000000\" }");
+    fn test_parse_lua_syntax_error_reports_line() {
+        let (theme, warnings) =
+            ThemeColors::parse_lua("return {\n  base = \"#000000\"\n  text = }");
+        assert_eq!(theme.base, ThemeColors::default().base);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].starts_with("theme.lua:3:"), "{warnings:?}");
+    }
+
+    #[test]
+    fn test_parse_lua_one_line_table() {
+        let (theme, warnings) =
+            ThemeColors::parse_lua(r##"return { base = "#000000", text = "#ffffff" }"##);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(theme.base, "#000000");
+        assert_eq!(theme.text, "#ffffff");
+    }
+
+    #[test]
+    fn test_parse_lua_variables_and_expressions() {
+        let content = r##"
+            local dark = "#101010"
+            local function hex(r, g, b) return string.format("#%02x%02x%02x", r, g, b) end
+            return { base = dark, mantle = dark, crust = hex(1, 2, 3) } -- trailing comment
+        "##;
+        let (theme, warnings) = ThemeColors::parse_lua(content);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(theme.base, "#101010");
+        assert_eq!(theme.mantle, "#101010");
+        assert_eq!(theme.crust, "#010203");
+    }
+
+    #[test]
+    fn test_parse_lua_missing_return_warns() {
+        let (_, warnings) = ThemeColors::parse_lua("local x = 1");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("must `return"), "{warnings:?}");
+    }
+
+    #[test]
+    fn test_parse_lua_non_string_value_warns() {
+        let (_, warnings) = ThemeColors::parse_lua("return { base = 42 }");
         assert_eq!(warnings.len(), 1);
         assert!(
-            warnings[0].starts_with("theme.lua:1: expected"),
+            warnings[0].contains("`base` should be a colour string"),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn test_parse_lua_cannot_use_os() {
+        let (_, warnings) = ThemeColors::parse_lua("os.execute('true') return {}");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
     }
 
     #[test]

@@ -678,7 +678,7 @@ impl Default for App {
         }
 
         if let Some(error) = &startup_script.error {
-            startup_problems.push(format!("init.lua: {error}"));
+            startup_problems.push(error.clone());
         }
 
         for command in startup_script.commands {
