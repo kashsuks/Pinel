@@ -594,7 +594,7 @@ impl Default for App {
             editor_preferences,
             active_theme_name,
             theme_dropdown_open: false,
-            theme_names: crate::config::theme_manager::available_theme_names(),
+            theme_names: crate::config::theme_manager::available_theme_names().0,
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,

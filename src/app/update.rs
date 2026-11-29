@@ -2855,7 +2855,12 @@ impl App {
                     self.theme_dropdown_open = !self.theme_dropdown_open;
                     if self.theme_dropdown_open {
                         // Pick up themes added to ~/.config/pinel/themes since startup.
-                        self.theme_names = crate::config::theme_manager::available_theme_names();
+                        let (names, warnings) =
+                            crate::config::theme_manager::available_theme_names();
+                        self.theme_names = names;
+                        if let Some(message) = crate::app::config_problems_message(&warnings) {
+                            self.notification = Some(Notification::error(message));
+                        }
                     }
                 } else {
                     if section == "providers" {

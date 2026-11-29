@@ -309,12 +309,13 @@ pub fn load_named_theme(name: &str) -> Option<(ThemeColors, Vec<String>)> {
     Some(result)
 }
 
-/// Every theme name for the picker: built-in, then user themes, then
-/// [`CUSTOM_THEME_NAME`].
-pub fn available_theme_names() -> Vec<String> {
-    let mut names = ThemeLibrary::load().names();
+/// Every theme name for the picker (built-in, then user themes, then
+/// [`CUSTOM_THEME_NAME`]), plus problems found reading the theme files.
+pub fn available_theme_names() -> (Vec<String>, Vec<String>) {
+    let library = ThemeLibrary::load();
+    let mut names = library.names();
     names.push(CUSTOM_THEME_NAME.to_string());
-    names
+    (names, library.warnings)
 }
 
 /// Directory user themes are loaded from, `~/.config/pinel/themes`.
