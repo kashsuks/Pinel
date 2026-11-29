@@ -203,10 +203,7 @@ impl App {
     /// Gives up on opening `path`: shows `message` as a toast and drops any
     /// tab focus, cursor restore or definition jump queued for it.
     fn abandon_open(&mut self, path: &Path, message: String) {
-        self.notification = Some(Notification {
-            message,
-            shown_at: Instant::now(),
-        });
+        self.notification = Some(Notification::error(message));
         if self.pending_active_tab_path.as_deref() == Some(path) {
             self.pending_active_tab_path = None;
         }
@@ -1600,18 +1597,14 @@ impl App {
                                         }
                                     },
                                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                                        self.notification = Some(Notification {
-                                            message: format!(
-                                                "A file or folder named \"{new_name}\" already exists"
-                                            ),
-                                            shown_at: Instant::now(),
-                                        });
+                                        self.notification = Some(Notification::error(format!(
+                                            "A file or folder named \"{new_name}\" already exists"
+                                        )));
                                     },
                                     Err(err) => {
-                                        self.notification = Some(Notification {
-                                            message: format!("Rename failed: {err}"),
-                                            shown_at: Instant::now(),
-                                        });
+                                        self.notification = Some(Notification::error(format!(
+                                            "Rename failed: {err}"
+                                        )));
                                     },
                                 }
                             }
@@ -2984,10 +2977,7 @@ impl App {
                 self.apply_show_whitespace_to_tabs();
                 self.apply_line_number_width_to_tabs();
                 self.apply_vim_mode_to_tabs();
-                self.notification = Some(Notification {
-                    message: "Preferences saved".to_string(),
-                    shown_at: Instant::now(),
-                });
+                self.notification = Some(Notification::success("Preferences saved"));
                 iced::Task::none()
             },
             Message::SettingsSelectTheme(name) => {
@@ -3002,7 +2992,9 @@ impl App {
             },
             Message::SettingsReloadTheme => {
                 use crate::config::theme_manager;
-                let lua_theme = theme_manager::load_theme();
+                let (lua_theme, warnings) = theme_manager::load_theme_with_warnings();
+                self.notification =
+                    crate::app::config_problems_message(&warnings).map(Notification::error);
                 let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
                 crate::theme::set_theme(t);
                 self.apply_editor_theme_to_tabs();
@@ -3523,10 +3515,8 @@ impl App {
 
                     Err(err) => {
                         tab.autosave_requested_at = Some(Instant::now());
-                        self.notification = Some(Notification {
-                            message: format!("Autosave failed: {err}"),
-                            shown_at: Instant::now(),
-                        });
+                        self.notification =
+                            Some(Notification::error(format!("Autosave failed: {err}")));
                     },
                 }
 

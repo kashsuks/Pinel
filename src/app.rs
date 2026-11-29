@@ -129,12 +129,43 @@ pub struct MarkdownPreviewPane {
     pub state: MarkState,
 }
 
+/// Whether a toast reports a success or a problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationKind {
+    /// Something finished as expected, e.g. "Preferences saved".
+    Success,
+    /// Something went wrong and the user should know about it.
+    Error,
+}
+
 /// toast notification metadata.
 #[derive(Debug, Clone)]
+// `shown_at` is kept for a future auto-dismiss; nothing reads it yet.
 #[allow(dead_code)]
 pub struct Notification {
     pub message: String,
+    pub kind: NotificationKind,
     pub shown_at: Instant,
+}
+
+impl Notification {
+    /// A success toast showing `message`.
+    pub fn success(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Success,
+            shown_at: Instant::now(),
+        }
+    }
+
+    /// An error toast showing `message`.
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Error,
+            shown_at: Instant::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -373,6 +404,20 @@ pub struct App {
     developer_panel_visible: bool,
 }
 
+/// Joins config problems into one toast message, or `None` if there are none.
+/// Shows at most five so the toast stays readable.
+pub(crate) fn config_problems_message(problems: &[String]) -> Option<String> {
+    const MAX_SHOWN: usize = 5;
+    if problems.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = problems.iter().take(MAX_SHOWN).cloned().collect();
+    if problems.len() > MAX_SHOWN {
+        lines.push(format!("…and {} more", problems.len() - MAX_SHOWN));
+    }
+    Some(lines.join("\n"))
+}
+
 impl Default for App {
     fn default() -> Self {
         let editor_preferences = prefs::load_preferences();
@@ -404,6 +449,12 @@ impl Default for App {
                 }
             }
         };
+
+        let mut startup_problems: Vec<String> = Vec::new();
+        if editor_preferences.theme_name == "Custom (theme.lua)" {
+            let (_, warnings) = crate::config::theme_manager::load_theme_with_warnings();
+            startup_problems.extend(warnings);
+        }
 
         let mut app = Self {
             tabs: Vec::new(),
@@ -626,10 +677,20 @@ impl Default for App {
             }
         }
 
+        if let Some(error) = &startup_script.error {
+            startup_problems.push(format!("init.lua: {error}"));
+        }
+
         for command in startup_script.commands {
             #[cfg(feature = "unstable-comet")]
             app.push_developer_log(format!("startup lua command: {:?}", command));
-            app.apply_editor_command(command);
+            if let Err(err) = app.apply_editor_command(command) {
+                startup_problems.push(format!("init.lua: {err}"));
+            }
+        }
+
+        if let Some(message) = config_problems_message(&startup_problems) {
+            app.notification = Some(Notification::error(message));
         }
 
         app
@@ -1075,9 +1136,13 @@ impl App {
         }
     }
 
-    pub fn apply_editor_command(&mut self, command: EditorCommand) {
+    /// Applies one command queued by `init.lua`. Returns a message for the
+    /// user when the command can't be applied (unknown theme or colour name,
+    /// invalid colour value); the editor state is left unchanged then.
+    pub fn apply_editor_command(&mut self, command: EditorCommand) -> Result<(), String> {
         match command {
             EditorCommand::UseBuiltinTheme(name) => {
+                crate::theme::check_builtin_theme_name(&name)?;
                 let new_theme = crate::theme::builtin_theme(&name);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
@@ -1085,19 +1150,11 @@ impl App {
                 self.editor_preferences.theme_name = name;
             },
             EditorCommand::SetThemeColor { name, value } => {
-                let color = match crate::theme::parse_hex_color(&value) {
-                    Ok(color) => color,
-                    Err(err) => {
-                        eprintln!("Lua theme error: {err}");
-                        return;
-                    },
-                };
+                let color = crate::theme::parse_hex_color(&value)
+                    .map_err(|err| format!("set_color(\"{name}\"): {err}"))?;
 
                 let mut current = crate::theme::theme().clone();
-                if let Err(err) = current.set_named_color(&name, color) {
-                    eprintln!("Lua theme error: {err}");
-                    return;
-                }
+                current.set_named_color(&name, color)?;
 
                 crate::theme::set_theme(current);
                 self.apply_editor_theme_to_tabs();
@@ -1111,5 +1168,36 @@ impl App {
                 self.set_active_panel_width(width);
             },
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_problems_message_empty_is_none() {
+        assert_eq!(config_problems_message(&[]), None);
+    }
+
+    #[test]
+    fn test_config_problems_message_joins_lines() {
+        let problems = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(config_problems_message(&problems).as_deref(), Some("a\nb"));
+    }
+
+    #[test]
+    fn test_config_problems_message_caps_long_lists() {
+        let problems: Vec<String> = (1..=8).map(|n| format!("problem {n}")).collect();
+        let message = config_problems_message(&problems).unwrap_or_default();
+        assert_eq!(message.lines().count(), 6);
+        assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    #[test]
+    fn test_notification_constructors_set_kind() {
+        assert_eq!(Notification::success("ok").kind, NotificationKind::Success);
+        assert_eq!(Notification::error("bad").kind, NotificationKind::Error);
     }
 }
