@@ -58,6 +58,11 @@ impl App {
             subs.push(iced::time::every(Duration::from_secs(10)).map(|_| Message::SessionSyncTick));
         }
 
+        if self.active_theme_is_file_theme() {
+            // Live-reloads theme.lua or a user theme when it's saved.
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::ThemeFilesTick));
+        }
+
         if let Some(term) = &self.terminal_pane {
             subs.push(term.subscription().map(Message::TerminalEvent));
         }

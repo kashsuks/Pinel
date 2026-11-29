@@ -3336,6 +3336,10 @@ impl App {
                 self.notification = None;
                 iced::Task::none()
             },
+            Message::ThemeFilesTick => {
+                self.reload_theme_if_changed();
+                iced::Task::none()
+            },
             Message::LspTick => {
                 if self.lsp_enabled {
                     self.request_due_document_symbols();
