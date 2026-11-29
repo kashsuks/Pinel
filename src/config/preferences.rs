@@ -34,6 +34,13 @@ pub struct EditorPreferences {
     pub autosave_enabled: bool,
     pub autosave_interval_ms: u64,
     pub theme_name: String,
+    /// Switch between `light_theme_name` and `dark_theme_name` when the
+    /// operating system's appearance changes, instead of using `theme_name`.
+    pub follow_system_appearance: bool,
+    /// Theme used in light mode when following the system appearance.
+    pub light_theme_name: String,
+    /// Theme used in dark mode when following the system appearance.
+    pub dark_theme_name: String,
     pub window_width: f32,
     pub window_height: f32,
     /// Width of the line-number gutter in logical pixels (default 40).
@@ -65,6 +72,9 @@ impl Default for EditorPreferences {
             autosave_enabled: true,
             autosave_interval_ms: 300,
             theme_name: "Pinel Blueberry Dark".to_string(),
+            follow_system_appearance: false,
+            light_theme_name: "Pinel Blueberry Light".to_string(),
+            dark_theme_name: "Pinel Blueberry Dark".to_string(),
             window_width: 1200.0,
             window_height: 800.0,
             line_number_width: 40.0,
@@ -95,6 +105,17 @@ impl EditorPreferences {
             size: self.terminal_font_size,
             scale_factor: 1.5,
             font_type: self.code_font(),
+        }
+    }
+
+    /// The theme to use for system appearance `mode` when following the
+    /// system: the light or dark theme, or `theme_name` if the system
+    /// doesn't say.
+    pub fn theme_for_appearance(&self, mode: iced::theme::Mode) -> &str {
+        match mode {
+            iced::theme::Mode::Light => &self.light_theme_name,
+            iced::theme::Mode::Dark => &self.dark_theme_name,
+            iced::theme::Mode::None => &self.theme_name,
         }
     }
 
@@ -202,6 +223,15 @@ fn parse_preferences(content: &str) -> EditorPreferences {
                 "theme_name" => {
                     prefs.theme_name = value.to_string();
                 },
+                "follow_system_appearance" => {
+                    prefs.follow_system_appearance = value == "true";
+                },
+                "light_theme_name" if !value.is_empty() => {
+                    prefs.light_theme_name = value.to_string();
+                },
+                "dark_theme_name" if !value.is_empty() => {
+                    prefs.dark_theme_name = value.to_string();
+                },
                 "window_width" => {
                     if let Ok(width) = value.parse::<f32>() {
                         prefs.window_width = width.clamp(640.0, 10000.0);
@@ -307,6 +337,10 @@ return {{
     -- Autosave interval in milliseconds (30–1000)
     autosave_interval_ms = {},
     theme_name = "{}",
+    -- Switch between the light and dark theme with the system appearance
+    follow_system_appearance = {},
+    light_theme_name = "{}",
+    dark_theme_name = "{}",
     window_width = {},
     window_height = {},
     -- Width of the line-number gutter in logical pixels (20–120)
@@ -333,6 +367,9 @@ return {{
         prefs.autosave_enabled,
         prefs.autosave_interval_ms,
         prefs.theme_name,
+        prefs.follow_system_appearance,
+        prefs.light_theme_name,
+        prefs.dark_theme_name,
         prefs.window_width,
         prefs.window_height,
         prefs.line_number_width,
@@ -625,5 +662,45 @@ mod tests {
         assert!(path.is_file());
         read_preferences_from(&path).ok_or("file should parse")?;
         Ok(())
+    }
+
+    #[test]
+    fn test_theme_for_appearance_picks_light_or_dark() {
+        let prefs = EditorPreferences {
+            theme_name: "Nord".to_string(),
+            light_theme_name: "Day".to_string(),
+            dark_theme_name: "Night".to_string(),
+            ..EditorPreferences::default()
+        };
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::Light), "Day");
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::Dark), "Night");
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::None), "Nord");
+    }
+
+    #[test]
+    fn test_save_preferences_to_path_roundtrips_appearance_themes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.lua");
+        let prefs = EditorPreferences {
+            follow_system_appearance: true,
+            light_theme_name: "GitHub Dark".to_string(),
+            dark_theme_name: "Deep Ocean".to_string(),
+            ..EditorPreferences::default()
+        };
+        save_preferences_to_path(&prefs, &path)?;
+        let loaded = parse_preferences(&std::fs::read_to_string(&path)?);
+        assert!(loaded.follow_system_appearance);
+        assert_eq!(loaded.light_theme_name, "GitHub Dark");
+        assert_eq!(loaded.dark_theme_name, "Deep Ocean");
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_preferences_appearance_defaults() {
+        let loaded = parse_preferences("return {\n}\n");
+        assert!(!loaded.follow_system_appearance);
+        assert_eq!(loaded.light_theme_name, "Pinel Blueberry Light");
+        assert_eq!(loaded.dark_theme_name, "Pinel Blueberry Dark");
     }
 }
