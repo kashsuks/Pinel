@@ -358,6 +358,11 @@ pub struct App {
     theme_dropdown_open: bool,
     /// Theme names for the Settings picker, refreshed when it opens.
     theme_names: Vec<String>,
+    /// Theme files as last seen, to notice saves (see `reload_theme_if_changed`).
+    theme_files_fingerprint: crate::config::theme_manager::ThemeFilesFingerprint,
+    /// Message of the last theme reload problem shown, so a clean reload can
+    /// clear it.
+    last_theme_problem: Option<String>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -404,6 +409,12 @@ pub struct App {
     developer_logs: VecDeque<(Instant, String)>,
     #[cfg(feature = "unstable-comet")]
     developer_panel_visible: bool,
+}
+
+/// Whether `name` is a theme that comes from an editable file (`theme.lua`
+/// or a user theme), rather than a built-in theme or `init.lua` overrides.
+pub(crate) fn theme_name_is_file_theme(name: &str) -> bool {
+    !crate::theme::BUILTIN_THEMES.contains(&name) && name != "Custom (init.lua)"
 }
 
 /// Joins config problems into one toast message, or `None` if there are none.
@@ -595,6 +606,8 @@ impl Default for App {
             active_theme_name,
             theme_dropdown_open: false,
             theme_names: crate::config::theme_manager::available_theme_names().0,
+            theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
+            last_theme_problem: None,
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -785,6 +798,60 @@ impl App {
         editor.set_vim_status_line_visible(false);
 
         editor
+    }
+
+    /// Whether the active theme comes from a file the user can edit:
+    /// `theme.lua` or a user theme. Those get reloaded when saved.
+    pub(super) fn active_theme_is_file_theme(&self) -> bool {
+        theme_name_is_file_theme(&self.active_theme_name)
+    }
+
+    /// Reloads the active theme if a theme file changed since last checked.
+    ///
+    /// A file that fails to run keeps the previous theme and shows the error;
+    /// a clean reload clears the error shown by the previous attempt.
+    pub(super) fn reload_theme_if_changed(&mut self) {
+        let fingerprint = crate::config::theme_manager::theme_files_fingerprint();
+        if fingerprint == self.theme_files_fingerprint {
+            return;
+        }
+        self.theme_files_fingerprint = fingerprint;
+        if !self.active_theme_is_file_theme() {
+            return;
+        }
+
+        let Some(loaded) =
+            crate::config::theme_manager::load_named_theme_checked(&self.active_theme_name)
+        else {
+            self.show_theme_problem(vec![format!(
+                "theme \"{}\" is gone; keeping the current colours",
+                self.active_theme_name
+            )]);
+            return;
+        };
+
+        if !loaded.broken {
+            crate::theme::set_theme(loaded.colors);
+            self.apply_editor_theme_to_tabs();
+        }
+        if loaded.warnings.is_empty() {
+            if self.last_theme_problem.is_some()
+                && self.notification.as_ref().map(|n| &n.message)
+                    == self.last_theme_problem.as_ref()
+            {
+                self.notification = None;
+            }
+            self.last_theme_problem = None;
+        } else {
+            self.show_theme_problem(loaded.warnings);
+        }
+    }
+
+    fn show_theme_problem(&mut self, problems: Vec<String>) {
+        if let Some(message) = config_problems_message(&problems) {
+            self.last_theme_problem = Some(message.clone());
+            self.notification = Some(Notification::error(message));
+        }
     }
 
     pub(super) fn apply_editor_theme_to_tabs(&mut self) {
@@ -1187,6 +1254,14 @@ mod tests {
         let message = config_problems_message(&problems).unwrap_or_default();
         assert_eq!(message.lines().count(), 6);
         assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    #[test]
+    fn test_theme_name_is_file_theme() {
+        assert!(theme_name_is_file_theme("Custom (theme.lua)"));
+        assert!(theme_name_is_file_theme("Deep Ocean"));
+        assert!(!theme_name_is_file_theme("Nord"));
+        assert!(!theme_name_is_file_theme("Custom (init.lua)"));
     }
 
     #[test]

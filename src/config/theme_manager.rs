@@ -64,6 +64,22 @@ pub struct ThemeSource {
     pub extends: Option<String>,
     /// Colour entries, sorted by key.
     pub entries: Vec<(String, String)>,
+    /// `false` if the file failed to run (syntax or runtime error), so it
+    /// contributed no colours.
+    pub ran: bool,
+}
+
+/// A theme ready to apply.
+#[derive(Clone)]
+pub struct LoadedTheme {
+    /// The theme's colours.
+    pub colors: ThemeColors,
+    /// Everything the user should be told about.
+    pub warnings: Vec<String>,
+    /// `true` if the theme file, or one it extends, failed to run. The
+    /// colours are then mostly defaults, so a live reload should keep the
+    /// previous theme instead.
+    pub broken: bool,
 }
 
 /// Runs a theme file and splits out its `name` and `extends` keys.
@@ -78,10 +94,12 @@ pub fn read_theme_source(
     content: &str,
 ) -> (ThemeSource, Vec<String>) {
     let mut warnings = Vec::new();
+    let mut ran = true;
     let mut entries = match eval_theme_entries(file_name, content, &mut warnings) {
         Ok(entries) => entries,
         Err(err) => {
             warnings.push(err);
+            ran = false;
             Vec::new()
         },
     };
@@ -107,6 +125,7 @@ pub fn read_theme_source(
         file_name: file_name.to_string(),
         extends: extends.filter(|e| !e.is_empty()),
         entries,
+        ran,
     };
     (source, warnings)
 }
@@ -200,6 +219,13 @@ impl ThemeLibrary {
     /// Builds `source`, applying the themes it `extends` first. Returns the
     /// theme plus a message for everything that was ignored.
     pub fn build(&self, source: &ThemeSource) -> (ThemeColors, Vec<String>) {
+        let loaded = self.build_loaded(source);
+        (loaded.colors, loaded.warnings)
+    }
+
+    /// Like [`build`](Self::build), also reporting whether any file in the
+    /// `extends` chain failed to run.
+    pub fn build_loaded(&self, source: &ThemeSource) -> LoadedTheme {
         let mut warnings = Vec::new();
         let mut chain = vec![source];
         let mut current = source;
@@ -236,9 +262,13 @@ impl ThemeLibrary {
         // Furthest ancestor first, so each theme overrides what it extends.
         let entries: Vec<(String, String)> =
             chain.iter().rev().flat_map(|s| s.entries.iter().cloned()).collect();
-        let (theme, problems) = theme_from_entries(&source.name, &entries);
+        let (colors, problems) = theme_from_entries(&source.name, &entries);
         warnings.extend(problems.into_iter().map(|p| format!("{}: {p}", source.file_name)));
-        (theme, warnings)
+        LoadedTheme {
+            colors,
+            warnings,
+            broken: chain.iter().any(|s| !s.ran),
+        }
     }
 
     /// Builds the theme called `name`, or `None` if there isn't one.
@@ -275,28 +305,41 @@ pub fn parse_theme(file_name: &str, content: &str) -> (ThemeColors, Vec<String>)
 }
 
 /// Like [`parse_theme`], resolving `extends` against `library`.
+#[cfg(test)]
 pub fn parse_theme_with(
     library: &ThemeLibrary,
     file_name: &str,
     content: &str,
 ) -> (ThemeColors, Vec<String>) {
-    let (mut source, mut warnings) = read_theme_source(file_name, CUSTOM_THEME_NAME, content);
+    let loaded = parse_theme_loaded(library, file_name, content);
+    (loaded.colors, loaded.warnings)
+}
+
+/// Like [`parse_theme_with`], also reporting whether the file failed to run.
+fn parse_theme_loaded(library: &ThemeLibrary, file_name: &str, content: &str) -> LoadedTheme {
+    let (mut source, warnings) = read_theme_source(file_name, CUSTOM_THEME_NAME, content);
     // theme.lua is always shown as the custom theme, whatever its `name`.
     source.name = CUSTOM_THEME_NAME.to_string();
-    let (theme, problems) = library.build(&source);
-    warnings.extend(problems);
-    (theme, warnings)
+    let mut loaded = library.build_loaded(&source);
+    loaded.warnings.splice(0..0, warnings);
+    loaded
 }
 
 /// Builds the theme saved as `name` in preferences: a built-in theme, a
 /// user theme, or [`CUSTOM_THEME_NAME`] for `theme.lua`. `None` if no theme
 /// has that name.
 pub fn load_named_theme(name: &str) -> Option<(ThemeColors, Vec<String>)> {
+    load_named_theme_checked(name).map(|loaded| (loaded.colors, loaded.warnings))
+}
+
+/// Like [`load_named_theme`], also reporting whether a theme file failed to
+/// run (see [`LoadedTheme::broken`]).
+pub fn load_named_theme_checked(name: &str) -> Option<LoadedTheme> {
     let library = ThemeLibrary::load();
     let mut result = if name == CUSTOM_THEME_NAME {
         Some(load_custom_theme(&library))
     } else {
-        library.build_named(name)
+        library.get(name).map(|source| library.build_loaded(source))
     }?;
     // Problems in other theme files only matter when they're in use.
     let relevant: Vec<String> = library
@@ -305,8 +348,43 @@ pub fn load_named_theme(name: &str) -> Option<(ThemeColors, Vec<String>)> {
         .filter(|w| library.get(name).is_some_and(|s| w.starts_with(&format!("{}:", s.file_name))))
         .cloned()
         .collect();
-    result.1.splice(0..0, relevant);
+    result.warnings.splice(0..0, relevant);
     Some(result)
+}
+
+/// Size and modification time of every file a theme can come from:
+/// `theme.lua` and `themes/*.lua`. Comparing two of these tells whether a
+/// theme file was added, removed or saved.
+pub type ThemeFilesFingerprint = Vec<(PathBuf, Option<std::time::SystemTime>, u64)>;
+
+/// The current [`ThemeFilesFingerprint`].
+pub fn theme_files_fingerprint() -> ThemeFilesFingerprint {
+    fingerprint_of(&get_theme_path(), &get_themes_dir())
+}
+
+fn fingerprint_of(
+    theme_lua: &std::path::Path,
+    themes_dir: &std::path::Path,
+) -> ThemeFilesFingerprint {
+    let mut paths = vec![theme_lua.to_path_buf()];
+    if let Ok(dir) = fs::read_dir(themes_dir) {
+        let mut user: Vec<PathBuf> = dir
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "lua"))
+            .collect();
+        user.sort();
+        paths.extend(user);
+    }
+    paths
+        .into_iter()
+        .map(|path| {
+            let meta = fs::metadata(&path).ok();
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
+            let len = meta.map(|m| m.len()).unwrap_or(0);
+            (path, modified, len)
+        })
+        .collect()
 }
 
 /// Every theme name for the picker (built-in, then user themes, then
@@ -396,23 +474,23 @@ pub fn get_theme_path() -> PathBuf {
 /// Loads `theme.lua`, returning the theme plus anything the user should be
 /// told about. A missing file isn't a warning; it gives the default palette.
 pub fn load_theme_with_warnings() -> (ThemeColors, Vec<String>) {
-    load_custom_theme(&ThemeLibrary::load())
+    let loaded = load_custom_theme(&ThemeLibrary::load());
+    (loaded.colors, loaded.warnings)
 }
 
 /// Loads `theme.lua`, resolving `extends` against `library`.
-fn load_custom_theme(library: &ThemeLibrary) -> (ThemeColors, Vec<String>) {
+fn load_custom_theme(library: &ThemeLibrary) -> LoadedTheme {
     let path = get_theme_path();
     match fs::read_to_string(&path) {
-        Ok(content) => parse_theme_with(library, "theme.lua", &content),
+        Ok(content) => parse_theme_loaded(library, "theme.lua", &content),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            parse_theme_with(library, "theme.lua", "return {}")
+            parse_theme_loaded(library, "theme.lua", "return {}")
         },
         Err(err) => {
-            let (theme, _) = parse_theme_with(library, "theme.lua", "return {}");
-            (
-                theme,
-                vec![format!("couldn't read {}: {err}", path.display())],
-            )
+            let mut loaded = parse_theme_loaded(library, "theme.lua", "return {}");
+            loaded.warnings = vec![format!("couldn't read {}: {err}", path.display())];
+            loaded.broken = true;
+            loaded
         },
     }
 }
@@ -586,6 +664,50 @@ mod tests {
         let gruvbox = builtin_theme_colors("Gruvbox Dark").ok_or("gruvbox")?;
         assert_eq!(theme.bg_editor, gruvbox.bg_editor);
         assert_eq!(theme.syntax_theme.name.as_deref(), Some(CUSTOM_THEME_NAME));
+        Ok(())
+    }
+
+    #[test]
+    fn test_build_loaded_flags_broken_file() -> Result<(), String> {
+        let mut library = ThemeLibrary::builtin();
+        library.add(source("ok", r##"return { extends = "Nord" }"##));
+        library.add(source("bad", r##"return { bg2 = "#000000" "##));
+        library.add(source("child", r##"return { extends = "bad" }"##));
+        assert!(!library.build_loaded(library.get("ok").ok_or("ok")?).broken);
+        assert!(library.build_loaded(library.get("bad").ok_or("bad")?).broken);
+        assert!(library.build_loaded(library.get("child").ok_or("child")?).broken);
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_theme_loaded_flags_syntax_error() {
+        let library = ThemeLibrary::builtin();
+        assert!(parse_theme_loaded(&library, "theme.lua", "return {").broken);
+        assert!(!parse_theme_loaded(&library, "theme.lua", r##"return { bg2 = "#fff" }"##).broken);
+    }
+
+    #[test]
+    fn test_fingerprint_of_changes_when_files_change() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let theme_lua = dir.path().join("theme.lua");
+        let themes = dir.path().join("themes");
+        fs::create_dir(&themes)?;
+
+        let empty = fingerprint_of(&theme_lua, &themes);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].1, None);
+
+        fs::write(&theme_lua, "return {}")?;
+        let with_theme_lua = fingerprint_of(&theme_lua, &themes);
+        assert_ne!(empty, with_theme_lua);
+
+        fs::write(themes.join("a.lua"), "return {}")?;
+        fs::write(themes.join("notes.txt"), "x")?;
+        let with_user = fingerprint_of(&theme_lua, &themes);
+        assert_eq!(with_user.len(), 2);
+
+        fs::write(themes.join("a.lua"), "return { bg2 = \"#000000\" }")?;
+        assert_ne!(with_user, fingerprint_of(&theme_lua, &themes));
         Ok(())
     }
 
