@@ -29,6 +29,18 @@ pub enum Codicon {
     CommentDiscussion,
     /// `settings-gear`: settings.
     SettingsGear,
+    /// `close`: close buttons.
+    Close,
+    /// `circle-filled`: the unsaved-changes dot.
+    CircleFilled,
+    /// `new-file`: create a file.
+    NewFile,
+    /// `new-folder`: create a folder.
+    NewFolder,
+    /// `refresh`: reload from disk.
+    Refresh,
+    /// `ellipsis`: an overflow menu.
+    Ellipsis,
     /// `symbol-array`.
     SymbolArray,
     /// `symbol-boolean`, also used for null.
@@ -81,6 +93,12 @@ impl Codicon {
             Self::SourceControl | Self::GitBranch => '\u{ea68}',
             Self::CommentDiscussion => '\u{eac7}',
             Self::SettingsGear => '\u{eb51}',
+            Self::Close => '\u{ea76}',
+            Self::CircleFilled => '\u{ea71}',
+            Self::NewFile => '\u{ea7f}',
+            Self::NewFolder => '\u{ea80}',
+            Self::Refresh => '\u{eb37}',
+            Self::Ellipsis => '\u{ea7c}',
             Self::SymbolArray => '\u{ea8a}',
             Self::SymbolBoolean => '\u{ea8f}',
             Self::SymbolClass => '\u{eb5b}',
@@ -127,6 +145,12 @@ mod tests {
             Codicon::Files,
             Codicon::SymbolVariable,
             Codicon::SettingsGear,
+            Codicon::Close,
+            Codicon::CircleFilled,
+            Codicon::NewFile,
+            Codicon::NewFolder,
+            Codicon::Refresh,
+            Codicon::Ellipsis,
         ] {
             assert!(('\u{e000}'..='\u{f8ff}').contains(&icon.char()));
         }

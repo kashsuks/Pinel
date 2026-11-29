@@ -687,7 +687,7 @@ impl App {
                 row![
                     text("Terminal").size(TEXT_SM).color(theme().text_muted),
                     iced::widget::Space::new().width(Length::Fill),
-                    button(text("x").size(TEXT_SM).color(theme().text_muted))
+                    button(codicon::icon(Codicon::Close, TEXT_MD).color(theme().text_muted))
                         .style(tab_close_button_style)
                         .on_press(Message::ToggleTerminal),
                 ]

@@ -1550,6 +1550,17 @@ impl App {
             },
             Message::FileTreeNewFile => self.create_file_tree_entry(false),
             Message::FileTreeNewFolder => self.create_file_tree_entry(true),
+            Message::FileTreeNewInRoot(is_folder) => {
+                let Some(root) = self.file_tree.as_ref().map(|tree| tree.root.clone()) else {
+                    return iced::Task::none();
+                };
+                self.context_menu = Some(crate::features::file_tree::ContextMenuTarget {
+                    path: root,
+                    is_dir: true,
+                    position: self.last_cursor_position,
+                });
+                self.create_file_tree_entry(is_folder)
+            },
             Message::FileTreeRenameStart => {
                 if let Some(target) = self.context_menu.take() {
                     self.rename_input = target

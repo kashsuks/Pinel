@@ -1,6 +1,9 @@
+use std::{path::Path, time::Duration};
+
 use iced::{
     widget::{
-        button, column, container, image, mouse_area, row, scrollable, text, text_input, Space,
+        button, column, container, image, mouse_area, row, scrollable, text, text_input, tooltip,
+        Space,
     },
     Element, Length,
 };
@@ -16,10 +19,22 @@ use crate::{
     message::Message,
     theme::*,
     ui::{
+        codicon::{self, Codicon},
         git_graph::{view_commit_row, ROW_HEIGHT},
-        styles::{rename_input_style, sidebar_container_style, tree_button_style},
+        styles::{rename_input_style, sidebar_container_style, tree_button_style, tree_row_style},
     },
 };
+
+/// Height of one file tree row.
+const TREE_ROW_HEIGHT: f32 = 26.0;
+/// Gap between file tree rows, so neighbouring rounded highlights don't touch.
+const TREE_ROW_GAP: f32 = 2.0;
+/// Gap between a row's indent, icon and name.
+const TREE_ROW_SPACING: f32 = 6.0;
+/// Height of the project header above the file tree.
+const TREE_HEADER_HEIGHT: f32 = 28.0;
+/// Side of the square action buttons in the file tree header.
+const TREE_ACTION_SIZE: f32 = 22.0;
 
 /// Create an icon element from embedded bytes.
 fn icon_widget<'a>(icon: IconAsset) -> Element<'a, Message> {
@@ -335,23 +350,38 @@ fn view_commit_graph<'a>(
     column(rows).spacing(0).clip(true).into()
 }
 
+/// The explorer: a project header over the file tree, with the file in the
+/// active tab (`active_path`) highlighted.
 pub fn view_sidebar<'a>(
     file_tree: Option<&'a FileTree>,
+    active_path: Option<&'a Path>,
     width: f32,
     rename_target: Option<&'a (std::path::PathBuf, bool)>,
     rename_input: &'a str,
     rename_input_id: iced::widget::Id,
 ) -> Element<'a, Message> {
-    let sidebar_content: Element<'a, Message> = match file_tree {
-        Some(tree) => view_file_tree(tree, rename_target, rename_input, rename_input_id),
-        None => view_empty_sidebar(),
+    let body: Element<'a, Message> = match file_tree {
+        Some(tree) => column![
+            view_tree_header(tree),
+            scrollable(view_file_tree(
+                tree,
+                active_path,
+                rename_target,
+                rename_input,
+                rename_input_id,
+            ))
+            .height(Length::Fill),
+        ]
+        .spacing(SPACE_1)
+        .into(),
+        None => scrollable(view_empty_sidebar()).height(Length::Fill).into(),
     };
 
-    let sidebar = container(scrollable(sidebar_content).height(Length::Fill))
+    let sidebar = container(body)
         .width(Length::Fixed(width))
         .height(Length::Fill)
         .padding(iced::Padding {
-            top: 14.0,
+            top: SPACE_2,
             right: 2.0,
             bottom: 2.0,
             left: SPACE_1,
@@ -380,23 +410,150 @@ pub fn view_sidebar<'a>(
     container(sidebar).padding(0).into()
 }
 
+/// The header above the file tree: the project folder's name, small,
+/// uppercase and muted, with actions for the project root on the right.
+fn view_tree_header<'a>(tree: &'a FileTree) -> Element<'a, Message> {
+    let title = container(
+        text(project_label(&tree.root))
+            .size(TEXT_XS)
+            .color(theme().text_muted)
+            .font(iced::Font {
+                weight: iced::font::Weight::Semibold,
+                ..iced::Font::DEFAULT
+            })
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .width(Length::Fill)
+    .clip(true);
+
+    container(
+        row![
+            title,
+            tree_header_action(
+                Codicon::NewFile,
+                "New File",
+                Message::FileTreeNewInRoot(false)
+            ),
+            tree_header_action(
+                Codicon::NewFolder,
+                "New Folder",
+                Message::FileTreeNewInRoot(true)
+            ),
+            tree_header_action(Codicon::Refresh, "Refresh", Message::FileTreeRefresh),
+            tree_header_action(
+                Codicon::Ellipsis,
+                "More Actions",
+                Message::FileTreeContextMenuOpen(tree.root.clone(), true),
+            ),
+        ]
+        .spacing(2)
+        .align_y(iced::Alignment::Center),
+    )
+    .height(Length::Fixed(TREE_HEADER_HEIGHT))
+    .align_y(iced::alignment::Vertical::Center)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: SPACE_1,
+        bottom: 0.0,
+        left: SPACE_2,
+    })
+    .into()
+}
+
+/// One icon button in the file tree header, labelled by a tooltip.
+fn tree_header_action<'a>(icon: Codicon, label: &'a str, message: Message) -> Element<'a, Message> {
+    let button = button(
+        container(codicon::icon(icon, ICON_SIZE).color(theme().text_muted))
+            .center(Length::Fixed(TREE_ACTION_SIZE)),
+    )
+    .on_press(message)
+    .padding(0)
+    .style(tree_row_style(false));
+
+    tooltip(
+        button,
+        container(text(label).size(TEXT_SM).color(theme().text_primary)),
+        tooltip::Position::Bottom,
+    )
+    .delay(Duration::from_millis(600))
+    .style(|_| container::Style {
+        background: Some(theme().bg_secondary.into()),
+        border: iced::Border {
+            width: 1.0,
+            color: theme().border_subtle,
+            radius: RADIUS_SM.into(),
+        },
+        ..Default::default()
+    })
+    .padding(SPACE_1)
+    .into()
+}
+
+/// The project's name for the header: its folder name, uppercased. Falls
+/// back to the whole path for a root with no name, such as `/`.
+fn project_label(root: &Path) -> String {
+    root.file_name()
+        .map_or_else(|| root.to_string_lossy(), |name| name.to_string_lossy())
+        .to_uppercase()
+}
+
 fn view_file_tree<'a>(
     tree: &'a FileTree,
+    active_path: Option<&'a Path>,
     rename_target: Option<&'a (std::path::PathBuf, bool)>,
     rename_input: &'a str,
     rename_input_id: iced::widget::Id,
 ) -> Element<'a, Message> {
-    let mut items: Vec<Element<'a, Message>> = Vec::new();
-    render_entries(
-        &tree.entries,
+    let context = TreeContext {
         tree,
-        0,
-        &mut items,
+        active_path,
         rename_target,
         rename_input,
         rename_input_id,
-    );
-    column(items).spacing(SPACE_1).into()
+    };
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    render_entries(&tree.entries, &context, 0, &mut items);
+    column(items).spacing(TREE_ROW_GAP).into()
+}
+
+/// What every row of one file tree render shares.
+struct TreeContext<'a> {
+    tree: &'a FileTree,
+    /// The file in the active tab, highlighted in the tree.
+    active_path: Option<&'a Path>,
+    rename_target: Option<&'a (std::path::PathBuf, bool)>,
+    rename_input: &'a str,
+    rename_input_id: iced::widget::Id,
+}
+
+/// One clickable file tree row: indent, icon and name, 26px tall.
+fn tree_row<'a>(
+    indent_width: f32,
+    icon: IconAsset,
+    name: &'a str,
+    selected: bool,
+    on_press: Message,
+) -> iced::widget::Button<'a, Message> {
+    button(
+        row![
+            Space::new().width(Length::Fixed(indent_width)),
+            icon_widget(icon),
+            text(name).size(TEXT_MD).wrapping(iced::widget::text::Wrapping::None),
+        ]
+        .spacing(TREE_ROW_SPACING)
+        .align_y(iced::Alignment::Center),
+    )
+    .style(tree_row_style(selected))
+    .on_press(on_press)
+    .padding(iced::Padding {
+        top: 0.0,
+        right: SPACE_2,
+        bottom: 0.0,
+        left: SPACE_2,
+    })
+    .height(Length::Fixed(TREE_ROW_HEIGHT))
+    .width(Length::Fill)
+    .clip(true)
 }
 
 fn view_empty_sidebar<'a>() -> Element<'a, Message> {
@@ -423,13 +580,18 @@ fn view_empty_sidebar<'a>() -> Element<'a, Message> {
 
 fn render_entries<'a>(
     entries: &'a [FileEntry],
-    tree: &'a FileTree,
+    context: &TreeContext<'a>,
     depth: usize,
     items: &mut Vec<Element<'a, Message>>,
-    rename_target: Option<&'a (std::path::PathBuf, bool)>,
-    rename_input: &'a str,
-    rename_input_id: iced::widget::Id,
 ) {
+    let TreeContext {
+        tree,
+        active_path,
+        rename_target,
+        rename_input,
+        ref rename_input_id,
+    } = *context;
+
     let indent_width = INDENT_WIDTH * depth as f32;
 
     for entry in entries {
@@ -450,27 +612,13 @@ fn render_entries<'a>(
                         rename_input_id.clone(),
                     )
                 } else {
-                    let icon: Element<'_, Message> =
-                        icon_widget(get_folder_icon(name, is_expanded));
-
-                    let btn = button(
-                        row![
-                            container(text("")).width(Length::Fixed(indent_width)),
-                            icon,
-                            text(name).size(TEXT_MD),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .style(tree_button_style)
-                    .on_press(Message::FolderToggled(path.clone()))
-                    .padding(iced::Padding {
-                        top: 6.0,
-                        right: 10.0,
-                        bottom: 6.0,
-                        left: 10.0,
-                    })
-                    .width(Length::Fill);
+                    let btn = tree_row(
+                        indent_width,
+                        get_folder_icon(name, is_expanded),
+                        name,
+                        false,
+                        Message::FolderToggled(path.clone()),
+                    );
 
                     mouse_area(btn)
                         .on_right_press(Message::FileTreeContextMenuOpen(path.clone(), true))
@@ -480,15 +628,7 @@ fn render_entries<'a>(
                 items.push(row_el);
 
                 if is_expanded {
-                    render_entries(
-                        children,
-                        tree,
-                        depth + 1,
-                        items,
-                        rename_target,
-                        rename_input,
-                        rename_input_id.clone(),
-                    );
+                    render_entries(children, context, depth + 1, items);
                 }
             },
             FileEntry::File { path, name } => {
@@ -502,26 +642,13 @@ fn render_entries<'a>(
                         rename_input_id.clone(),
                     )
                 } else {
-                    let icon: Element<'_, Message> = icon_widget(get_file_icon(name));
-
-                    let btn = button(
-                        row![
-                            container(text("")).width(Length::Fixed(indent_width)),
-                            icon,
-                            text(name).size(TEXT_MD),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .style(tree_button_style)
-                    .on_press(Message::FileClicked(path.clone()))
-                    .padding(iced::Padding {
-                        top: 6.0,
-                        right: 10.0,
-                        bottom: 6.0,
-                        left: 10.0,
-                    })
-                    .width(Length::Fill);
+                    let btn = tree_row(
+                        indent_width,
+                        get_file_icon(name),
+                        name,
+                        active_path == Some(path.as_path()),
+                        Message::FileClicked(path.clone()),
+                    );
 
                     mouse_area(btn)
                         .on_right_press(Message::FileTreeContextMenuOpen(path.clone(), false))
@@ -560,15 +687,17 @@ fn render_rename_row<'a>(
             icon_widget(icon),
             input,
         ]
-        .spacing(6)
+        .spacing(TREE_ROW_SPACING)
         .align_y(iced::Alignment::Center),
     )
     .padding(iced::Padding {
-        top: 6.0,
-        right: 10.0,
-        bottom: 6.0,
-        left: 10.0,
+        top: 0.0,
+        right: SPACE_2,
+        bottom: 0.0,
+        left: SPACE_2,
     })
+    .height(Length::Fixed(TREE_ROW_HEIGHT))
+    .align_y(iced::alignment::Vertical::Center)
     .width(Length::Fill)
     .into()
 }
@@ -686,5 +815,23 @@ mod tests {
     #[test]
     fn test_commit_window_empty_history() {
         assert_eq!(commit_window(0.0, 10.0 * ROW_HEIGHT, 10, 0), 0..0);
+    }
+
+    #[test]
+    fn test_project_label_uppercases_folder_name() {
+        assert_eq!(
+            project_label(Path::new("/home/me/pinel-phantom")),
+            "PINEL-PHANTOM"
+        );
+    }
+
+    #[test]
+    fn test_project_label_ignores_trailing_slash() {
+        assert_eq!(project_label(Path::new("/home/me/Pinel/")), "PINEL");
+    }
+
+    #[test]
+    fn test_project_label_root_without_name_uses_path() {
+        assert_eq!(project_label(Path::new("/")), "/");
     }
 }
