@@ -88,6 +88,13 @@ impl App {
             "Reload Config" => {
                 return self.reload_config();
             },
+            "Generate Config Types" => {
+                let dir = crate::config::theme_manager::get_config_dir();
+                self.notification = Some(match crate::scripting::stubs::write_stubs(&dir) {
+                    Ok(path) => Notification::success(format!("Wrote {}", path.display())),
+                    Err(err) => Notification::error(format!("Couldn't write config types: {err}")),
+                });
+            },
             "Manage Plugins" => {
                 self.settings_open = true;
                 self.settings_section = "plugins".to_string();
