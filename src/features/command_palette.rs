@@ -22,6 +22,7 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Reload Config",
     "Manage Plugins",
     "Generate Config Types",
+    "Developer: Inspect token under cursor",
 ];
 
 #[derive(Clone, Debug)]
@@ -114,6 +115,11 @@ impl CommandPalette {
             Command {
                 name: "Generate Config Types".to_string(),
                 description: "Write pinel.d.lua so your editor can autocomplete init.lua"
+                    .to_string(),
+            },
+            Command {
+                name: "Developer: Inspect token under cursor".to_string(),
+                description: "Show the syntax scopes, theme token and colour at the cursor"
                     .to_string(),
             },
             Command {

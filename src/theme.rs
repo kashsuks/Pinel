@@ -863,106 +863,201 @@ pub fn builtin_theme(name: &str) -> ThemeColors {
         .unwrap_or_else(|| ThemeColors::from_palette(name, &Palette::default()))
 }
 
-/// The scope rules for `c`. `fg` colours bold and italic markup.
-fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
-    let none = FontStyle::empty();
-    let italic = FontStyle::ITALIC;
-    let bold = FontStyle::BOLD;
+/// One syntax highlighting rule: the TextMate scopes it matches, the
+/// `syntax.*` token that colours them, and the font style.
+#[derive(Debug, Clone, Copy)]
+pub struct ScopeRule {
+    /// Scope selector, e.g. `"string, string.quoted"`.
+    pub selector: &'static str,
+    /// Token whose colour is used, e.g. `"syntax.string"`.
+    pub token: &'static str,
+    /// Bold / italic.
+    pub style: FontStyle,
+}
 
-    vec![
-        scope_item(
-            "comment, comment.line, comment.block, punctuation.definition.comment",
-            c.comment,
-            italic,
-        ),
-        scope_item(
+/// Every syntax highlighting rule, in the order syntect sees them.
+pub const SCOPE_RULES: &[ScopeRule] = &[
+    ScopeRule {
+        selector: "comment, comment.line, comment.block, punctuation.definition.comment",
+        token: "syntax.comment",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector:
             "keyword, keyword.control, keyword.operator.logical, storage.type, storage.modifier",
-            c.keyword,
-            none,
-        ),
-        scope_item(
-            "entity.name.function, support.function, meta.function-call",
-            c.function,
-            none,
-        ),
-        scope_item(
-            "entity.name.type, entity.name.class, support.type, support.class",
-            c.type_name,
-            none,
-        ),
-        scope_item(
-            "string, string.quoted, punctuation.definition.string",
-            c.string,
-            none,
-        ),
-        scope_item(
-            "constant.numeric, constant.numeric.integer, constant.numeric.float",
-            c.number,
-            none,
-        ),
-        scope_item(
-            "constant.language, constant.language.boolean",
-            c.constant,
-            italic,
-        ),
-        scope_item("constant.other, variable.other.constant", c.constant, none),
-        scope_item(
-            "variable, variable.other, variable.parameter",
-            c.variable,
-            none,
-        ),
-        scope_item(
-            "variable.other.property, variable.other.member, support.variable.property",
-            c.property,
-            none,
-        ),
-        scope_item(
-            "keyword.operator, keyword.operator.assignment, punctuation.accessor",
-            c.operator,
-            none,
-        ),
-        scope_item(
-            "punctuation, punctuation.section, punctuation.separator, meta.brace",
-            c.punctuation,
-            none,
-        ),
-        scope_item(
-            "entity.name.tag, punctuation.definition.tag",
-            c.keyword,
-            none,
-        ),
-        scope_item("entity.other.attribute-name", c.type_name, italic),
-        scope_item(
-            "entity.name.namespace, entity.name.module",
-            c.property,
-            none,
-        ),
-        scope_item(
-            "entity.name.macro, support.function.macro",
-            c.function,
-            bold,
-        ),
-        scope_item(
-            "storage.modifier.lifetime, entity.name.lifetime",
-            c.operator,
-            italic,
-        ),
-        scope_item("constant.character.escape", c.constant, none),
-        scope_item("string.regexp", c.constant, none),
-        scope_item(
-            "meta.decorator, meta.annotation, punctuation.decorator",
-            c.constant,
-            italic,
-        ),
-        scope_item("markup.heading, entity.name.section", c.function, bold),
-        scope_item("markup.bold", fg, bold),
-        scope_item("markup.italic", fg, italic),
-        scope_item("markup.underline.link, string.other.link", c.property, none),
-        scope_item("markup.inserted", c.string, none),
-        scope_item("markup.deleted", c.operator, none),
-        scope_item("markup.changed", c.type_name, none),
-        scope_item("invalid, invalid.illegal", c.operator, none),
-    ]
+        token: "syntax.keyword",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.function, support.function, meta.function-call",
+        token: "syntax.function",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.type, entity.name.class, support.type, support.class",
+        token: "syntax.type",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "string, string.quoted, punctuation.definition.string",
+        token: "syntax.string",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "constant.numeric, constant.numeric.integer, constant.numeric.float",
+        token: "syntax.number",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "constant.language, constant.language.boolean",
+        token: "syntax.constant",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "constant.other, variable.other.constant",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "variable, variable.other, variable.parameter",
+        token: "syntax.variable",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "variable.other.property, variable.other.member, support.variable.property",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "keyword.operator, keyword.operator.assignment, punctuation.accessor",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "punctuation, punctuation.section, punctuation.separator, meta.brace",
+        token: "syntax.punctuation",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.tag, punctuation.definition.tag",
+        token: "syntax.keyword",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.other.attribute-name",
+        token: "syntax.type",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "entity.name.namespace, entity.name.module",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.macro, support.function.macro",
+        token: "syntax.function",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "storage.modifier.lifetime, entity.name.lifetime",
+        token: "syntax.operator",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "constant.character.escape",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "string.regexp",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "meta.decorator, meta.annotation, punctuation.decorator",
+        token: "syntax.constant",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "markup.heading, entity.name.section",
+        token: "syntax.function",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "markup.bold",
+        token: "syntax.foreground",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "markup.italic",
+        token: "syntax.foreground",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "markup.underline.link, string.other.link",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.inserted",
+        token: "syntax.string",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.deleted",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.changed",
+        token: "syntax.type",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "invalid, invalid.illegal",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+];
+
+impl SyntaxColors {
+    /// The colour of `syntax.*` token `name`.
+    pub fn by_token(&self, name: &str) -> Option<Color> {
+        Some(match name {
+            "syntax.comment" => self.comment,
+            "syntax.keyword" => self.keyword,
+            "syntax.function" => self.function,
+            "syntax.type" => self.type_name,
+            "syntax.string" => self.string,
+            "syntax.number" => self.number,
+            "syntax.constant" => self.constant,
+            "syntax.variable" => self.variable,
+            "syntax.property" => self.property,
+            "syntax.operator" => self.operator,
+            "syntax.punctuation" => self.punctuation,
+            "syntax.foreground" => self.foreground,
+            "syntax.background" => self.background,
+            "syntax.caret" => self.caret,
+            "syntax.line_highlight" => self.line_highlight,
+            _ => return None,
+        })
+    }
+}
+
+/// The scope rules for `c`, from [`SCOPE_RULES`]. `fg` colours bold and
+/// italic markup.
+fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
+    SCOPE_RULES
+        .iter()
+        .map(|rule| {
+            let color = if rule.token == "syntax.foreground" {
+                fg
+            } else {
+                c.by_token(rule.token).unwrap_or(fg)
+            };
+            scope_item(rule.selector, color, rule.style)
+        })
+        .collect()
 }
 
 fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
