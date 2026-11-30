@@ -448,15 +448,16 @@ fn model_picker<'a>(
     let state =
         chat_providers::by_name(browse_provider).and_then(|p| provider_model_state.get(p.id));
 
+    let loading = matches!(state, Some(ModelFetchState::Loading(_)));
     let model_list: Element<'a, Message> = match state {
         None => container(
-            ui_text("No API key attached. Add one in Settings → Providers.")
+            ui_text("Model list hasn’t been loaded.")
                 .size(text_xs())
                 .color(theme().text_muted),
         )
         .padding(row_padding())
         .into(),
-        Some(ModelFetchState::Loading) => {
+        Some(ModelFetchState::Loading(_)) => {
             container(ui_text("Loading models...").size(text_xs()).color(theme().text_muted))
                 .padding(row_padding())
                 .into()
@@ -512,7 +513,12 @@ fn model_picker<'a>(
         .style(rename_input_style)
         .width(Length::Fill);
 
-    let right_column = column![search_box, model_list].spacing(6).width(Length::Fill);
+    let refresh = button(ui_text("Refresh").size(text_xs()))
+        .style(tree_button_style)
+        .on_press_maybe((!loading).then(|| Message::ChatRefreshModels(browse_provider.to_string())))
+        .padding(row_padding());
+    let search_row = row![search_box, refresh].spacing(space_1()).align_y(iced::Alignment::Center);
+    let right_column = column![search_row, model_list].spacing(6).width(Length::Fill);
 
     let picker_body = row![column(provider_column).spacing(2), right_column].spacing(space_2());
 
