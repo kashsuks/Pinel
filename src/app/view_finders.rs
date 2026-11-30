@@ -102,7 +102,7 @@ impl App {
             .width(Length::Fixed(1.0))
             .height(Length::Fill)
             .style(|_theme| container::Style {
-                background: Some(Background::Color(SURFACE_2)),
+                background: Some(Background::Color(theme().bg_hover)),
                 ..Default::default()
             });
 
@@ -110,7 +110,7 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fixed(1.0))
             .style(|_theme| container::Style {
-                background: Some(Background::Color(SURFACE_2)),
+                background: Some(Background::Color(theme().bg_hover)),
                 ..Default::default()
             });
 
@@ -142,11 +142,12 @@ impl App {
                 )
                 .collect();
 
-                let line_num: Element<'_, Message> =
-                    container(text(format!("{}", line_idx + 1)).size(TEXT_XS).color(OVERLAY_2))
-                        .width(Length::Fixed(36.0))
-                        .align_right(Length::Fixed(36.0))
-                        .into();
+                let line_num: Element<'_, Message> = container(
+                    text(format!("{}", line_idx + 1)).size(TEXT_XS).color(theme().text_dim),
+                )
+                .width(Length::Fixed(36.0))
+                .align_right(Length::Fixed(36.0))
+                .into();
 
                 let mut spans: Vec<iced::widget::text::Span<'_, iced::Font>> = Vec::new();
                 for (style, fragment) in &ranges {
@@ -187,7 +188,7 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
                 .style(|_theme| container::Style {
-                    background: Some(Background::Color(SURFACE_2)),
+                    background: Some(Background::Color(theme().bg_hover)),
                     ..Default::default()
                 });
 
@@ -221,7 +222,7 @@ impl App {
             .width(Length::FillPortion(3))
             .height(Length::Fill)
             .style(|_theme| container::Style {
-                background: Some(Background::Color(BG_BASE)),
+                background: Some(Background::Color(theme().bg_editor)),
                 ..Default::default()
             });
 

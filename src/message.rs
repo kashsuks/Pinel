@@ -137,6 +137,15 @@ pub enum Message {
     SettingsToggleAutoIndent,
     SettingsToggleShowWhitespace,
     SettingsToggleShowBreadcrumbs,
+    /// Turn "Match system appearance" on or off.
+    SettingsToggleFollowSystemAppearance,
+    /// Theme to use in light mode when following the system appearance.
+    SettingsSelectLightTheme(String),
+    /// Theme to use in dark mode when following the system appearance.
+    SettingsSelectDarkTheme(String),
+    /// The operating system's light or dark appearance, at startup or after
+    /// it changed.
+    SystemAppearanceChanged(iced::theme::Mode),
     SettingsToggleVimMode,
     SettingsToggleDiscordRpc,
     SettingsToggleRestoreSession,
@@ -183,6 +192,10 @@ pub enum Message {
     SaveWakaTimeSettings,
 
     DismissNotification,
+    /// Periodic check for saved theme files, to reload the active theme.
+    ThemeFilesTick,
+    /// A chord bound with `pinel.keymap.set` was pressed; run binding `index`.
+    RunKeymapBinding(usize),
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,

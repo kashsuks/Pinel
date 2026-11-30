@@ -564,10 +564,10 @@ impl App {
                         })
                         .style(|_t, _s| button::Style {
                             background: Some(iced::Background::Color(
-                                crate::theme::ACCENT_PURPLE.scale_alpha(0.2),
+                                theme().accent.scale_alpha(0.2),
                             )),
                             border: iced::Border {
-                                color: crate::theme::ACCENT_PURPLE.scale_alpha(0.4),
+                                color: theme().accent.scale_alpha(0.4),
                                 width: 1.0,
                                 radius: 8.0.into(),
                             },
@@ -605,9 +605,7 @@ impl App {
                             .width(Length::FillPortion((pct * 1000.0) as u16))
                             .height(Length::Fixed(4.0))
                             .style(|_t| container::Style {
-                                background: Some(iced::Background::Color(
-                                    crate::theme::ACCENT_PURPLE,
-                                )),
+                                background: Some(iced::Background::Color(theme().accent)),
                                 border: iced::Border {
                                     radius: 2.0.into(),
                                     ..Default::default()
@@ -1085,12 +1083,12 @@ fn welcome_button(label: &str, primary: bool, on_press: Message) -> Element<'_, 
                 let fill = if pressed {
                     Color {
                         a: 0.85,
-                        ..ACCENT_PURPLE
+                        ..theme().accent
                     }
                 } else {
-                    ACCENT_PURPLE
+                    theme().accent
                 };
-                (fill, Color::WHITE, fill)
+                (fill, theme().on_accent, fill)
             } else {
                 let fill = if pressed {
                     theme().bg_pressed
@@ -1196,10 +1194,6 @@ const FIRA_CODE_ADVANCE_EM: f32 = 1200.0 / 1950.0;
 /// switching modes never moves the items after the pill.
 const VIM_PILL_WIDTH: f32 = 11.0 * FIRA_CODE_ADVANCE_EM * VIM_PILL_TEXT_SIZE + 2.0 * SPACE_2;
 
-/// Text on the Vim mode pill. The accent colours behind it are pastel on
-/// every theme, so one dark colour (Catppuccin base) reads on all of them.
-const VIM_PILL_TEXT: Color = BG_BASE;
-
 /// Fira Code, for the status bar's Vim command line and pending keys.
 const MONO_FONT: iced::Font = iced::Font {
     family: iced::font::Family::Name("Fira Code"),
@@ -1241,7 +1235,7 @@ fn vim_mode_pill<'a>(mode: iced_code_editor::VimMode) -> Element<'a, Message> {
         text(vim_mode_label(mode))
             .size(VIM_PILL_TEXT_SIZE)
             .font(MONO_BOLD_FONT)
-            .color(VIM_PILL_TEXT)
+            .color(crate::theme::readable_on(background))
             .wrapping(iced::widget::text::Wrapping::None),
     )
     // Same total height as even padding, with the label moved down so the
@@ -1279,9 +1273,9 @@ fn vim_mode_label(mode: iced_code_editor::VimMode) -> &'static str {
 /// purple for both Visual modes.
 fn vim_mode_color(mode: iced_code_editor::VimMode) -> Color {
     match mode {
-        iced_code_editor::VimMode::Normal => ACCENT_BLUE,
-        iced_code_editor::VimMode::Insert => ACCENT_GREEN,
-        iced_code_editor::VimMode::Visual | iced_code_editor::VimMode::VisualLine => ACCENT_PURPLE,
+        iced_code_editor::VimMode::Normal => theme().info,
+        iced_code_editor::VimMode::Insert => theme().success,
+        iced_code_editor::VimMode::Visual | iced_code_editor::VimMode::VisualLine => theme().accent,
     }
 }
 
@@ -1425,10 +1419,11 @@ mod tests {
 
     #[test]
     fn test_vim_mode_color_visual_modes_share_purple() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(vim_mode_color(VimMode::Normal), ACCENT_BLUE);
-        assert_eq!(vim_mode_color(VimMode::Insert), ACCENT_GREEN);
-        assert_eq!(vim_mode_color(VimMode::Visual), ACCENT_PURPLE);
-        assert_eq!(vim_mode_color(VimMode::VisualLine), ACCENT_PURPLE);
+        let colors = theme().clone();
+        assert_eq!(vim_mode_color(VimMode::Normal), colors.info);
+        assert_eq!(vim_mode_color(VimMode::Insert), colors.success);
+        assert_eq!(vim_mode_color(VimMode::Visual), colors.accent);
+        assert_eq!(vim_mode_color(VimMode::VisualLine), colors.accent);
         Ok(())
     }
 
