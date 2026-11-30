@@ -511,6 +511,22 @@ impl ToastPalette {
                 background: Color::from_rgba(0.07, 0.20, 0.10, 0.96),
                 border: Color::from_rgba(0.30, 0.78, 0.45, 0.40),
             },
+            crate::app::NotificationKind::Info => {
+                let colors = theme();
+                Self {
+                    icon: "i",
+                    icon_color: colors.info,
+                    icon_background: colors.info.scale_alpha(0.15),
+                    icon_border: colors.info.scale_alpha(0.35),
+                    text: colors.text_primary,
+                    dismiss: colors.text_muted,
+                    background: Color {
+                        a: 0.97,
+                        ..colors.bg_secondary
+                    },
+                    border: colors.border_subtle,
+                }
+            },
             crate::app::NotificationKind::Error => Self {
                 icon: "!",
                 icon_color: Color::from_rgb(0.98, 0.50, 0.55),

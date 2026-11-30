@@ -3374,6 +3374,7 @@ impl App {
                 iced::Task::none()
             },
             Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
+            Message::StatusItemClicked(id) => self.click_status_item(id),
             Message::ThemeFilesTick => {
                 self.reload_theme_if_changed();
                 iced::Task::none()

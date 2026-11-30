@@ -900,6 +900,37 @@ impl App {
             }
         }
 
+        // Items init.lua added with pinel.ui.status_item.
+        let script_items = self
+            .script_runtime
+            .as_ref()
+            .map(crate::scripting::ScriptRuntime::status_items)
+            .unwrap_or_default();
+        for item in script_items {
+            let text = truncate_subject(&item.text, STATUS_SCRIPT_ITEM_MAX_CHARS);
+            let element: Element<'_, Message> = if item.clickable {
+                button(status_text(text, item_color))
+                    .on_press(Message::StatusItemClicked(item.id))
+                    .padding(0)
+                    .style(|_theme, status| button::Style {
+                        background: None,
+                        text_color: if matches!(status, button::Status::Hovered) {
+                            theme().text_primary
+                        } else {
+                            theme().text_secondary
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+            } else {
+                status_text(text, item_color).into()
+            };
+            match item.align {
+                crate::scripting::StatusAlign::Left => left.push(element),
+                crate::scripting::StatusAlign::Right => right.push(element),
+            }
+        }
+
         // The only `Fill` item, so when the bar runs out of room this is the
         // first thing squeezed away; the bar's clip hides anything past that.
         let message = container(status_text(current_line_message, theme().text_primary))
@@ -1212,6 +1243,9 @@ const STATUS_BRANCH_MAX_CHARS: usize = 32;
 const STATUS_COMMAND_LINE_MAX_CHARS: usize = 80;
 /// Longest diagnostic message the status bar shows before cutting it short.
 const STATUS_DIAGNOSTIC_MAX_CHARS: usize = 80;
+/// Longest text of a script status bar item before it's cut short.
+const STATUS_SCRIPT_ITEM_MAX_CHARS: usize = 40;
+
 /// Longest run of pending Vim keys the status bar shows before cutting it
 /// short. Counts can be typed with any number of digits.
 const STATUS_PENDING_KEYS_MAX_CHARS: usize = 16;

@@ -136,6 +136,8 @@ pub enum NotificationKind {
     Success,
     /// Something went wrong and the user should know about it.
     Error,
+    /// Neutral information, e.g. from `pinel.ui.notify`.
+    Info,
 }
 
 /// toast notification metadata.
@@ -154,6 +156,15 @@ impl Notification {
         Self {
             message: message.into(),
             kind: NotificationKind::Success,
+            shown_at: Instant::now(),
+        }
+    }
+
+    /// A neutral toast showing `message`.
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Info,
             shown_at: Instant::now(),
         }
     }
@@ -986,7 +997,28 @@ impl App {
         let Some(runtime) = &self.script_runtime else {
             return iced::Task::none();
         };
-        match runtime.run_binding(index) {
+        let outcome = runtime.run_binding(index);
+        self.finish_script_action(outcome)
+    }
+
+    /// Runs what clicking the script status bar item `id` does.
+    pub(super) fn click_status_item(&mut self, id: u64) -> iced::Task<Message> {
+        self.reset_script_run_budget();
+        self.refresh_script_buffer();
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        let outcome = runtime.click_status_item(id);
+        self.finish_script_action(outcome)
+    }
+
+    /// Carries out the result of a keymap binding or status item click:
+    /// run the named command, or apply what the Lua function queued.
+    fn finish_script_action(
+        &mut self,
+        outcome: Result<scripting::BindingOutcome, String>,
+    ) -> iced::Task<Message> {
+        match outcome {
             Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
             Ok(scripting::BindingOutcome::Ran) => {
                 self.apply_queued_script_commands();
@@ -1696,6 +1728,13 @@ impl App {
             EditorCommand::GotoPosition { line, column } => {
                 self.require_active_editor()?;
                 self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+            },
+            EditorCommand::Notify { message, level } => {
+                self.notification = Some(match level {
+                    scripting::NotifyLevel::Info => Notification::info(message),
+                    scripting::NotifyLevel::Success => Notification::success(message),
+                    scripting::NotifyLevel::Error => Notification::error(message),
+                });
             },
             EditorCommand::OpenPath(path) => {
                 // Relative paths are relative to the open folder.
