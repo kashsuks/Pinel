@@ -367,6 +367,8 @@ pub struct App {
     system_appearance: Option<iced::theme::Mode>,
     /// Lua runtime `init.lua` ran in, kept for the session.
     script_runtime: Option<scripting::ScriptRuntime>,
+    /// Options `init.lua` set with `pinel.opt`, kept out of preferences.lua.
+    script_option_overrides: Vec<crate::config::preferences::ScriptOverride>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -621,6 +623,7 @@ impl Default for App {
             last_theme_problem: None,
             system_appearance: None,
             script_runtime: None,
+            script_option_overrides: Vec::new(),
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -916,6 +919,20 @@ impl App {
         }
     }
 
+    /// Preferences as they should be written to disk: without options
+    /// `init.lua` set (see [`crate::config::preferences::preferences_to_save`]).
+    pub(super) fn preferences_to_save(&self) -> crate::config::preferences::EditorPreferences {
+        crate::config::preferences::preferences_to_save(
+            &self.editor_preferences,
+            &self.script_option_overrides,
+        )
+    }
+
+    /// Writes preferences.lua, leaving out options `init.lua` set.
+    pub(super) fn save_preferences(&self) -> std::io::Result<()> {
+        prefs::save_preferences(&self.preferences_to_save())
+    }
+
     /// Updates whatever depends on option `name` after it changed: open
     /// editors, the terminal, or the active theme.
     pub(super) fn apply_option_change(&mut self, name: &str) {
@@ -940,6 +957,16 @@ impl App {
     /// runtime, so edits to `init.lua` take effect without restarting and
     /// removed lines stop applying.
     pub(super) fn reload_config(&mut self) {
+        // Undo what the old init.lua set with pinel.opt, so removed lines stop
+        // applying; the new run sets them again.
+        let saved = self.preferences_to_save();
+        for o in std::mem::take(&mut self.script_option_overrides) {
+            if let Some(value) = saved.get_option(&o.name) {
+                if self.editor_preferences.set_option(&o.name, value).is_ok() {
+                    self.apply_option_change(&o.name);
+                }
+            }
+        }
         self.apply_preferred_theme();
         let problems = self.run_init_script();
         self.notification = Some(match config_problems_message(&problems) {
@@ -1375,7 +1402,21 @@ impl App {
                 self.set_active_panel_width(width);
             },
             EditorCommand::SetOption { name, value } => {
-                self.editor_preferences.set_option(&name, value)?;
+                let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)
+                {
+                    Some(existing) => existing.file_value.clone(),
+                    None => self
+                        .editor_preferences
+                        .get_option(&name)
+                        .ok_or_else(|| format!("unknown option {name}"))?,
+                };
+                self.editor_preferences.set_option(&name, value.clone())?;
+                self.script_option_overrides.retain(|o| o.name != name);
+                self.script_option_overrides.push(crate::config::preferences::ScriptOverride {
+                    name: name.clone(),
+                    file_value,
+                    script_value: value,
+                });
                 self.apply_option_change(&name);
             },
         }
