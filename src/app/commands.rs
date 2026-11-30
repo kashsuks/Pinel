@@ -88,6 +88,39 @@ impl App {
             "Reload Config" => {
                 return self.reload_config();
             },
+            "Generate Config Types" => {
+                let dir = crate::config::theme_manager::get_config_dir();
+                self.notification = Some(match crate::scripting::stubs::write_stubs(&dir) {
+                    Ok(path) => Notification::success(format!("Wrote {}", path.display())),
+                    Err(err) => Notification::error(format!("Couldn't write config types: {err}")),
+                });
+            },
+            "Developer: Inspect token under cursor" => {
+                self.notification = Some(match self.active_tab.and_then(|i| self.tabs.get(i)) {
+                    Some(Tab {
+                        path,
+                        kind: TabKind::Editor { code_editor, .. },
+                        ..
+                    }) => {
+                        let (line, column) = code_editor.cursor_position();
+                        let inspection = crate::features::token_inspector::inspect(
+                            &code_editor.content(),
+                            path.extension().and_then(|ext| ext.to_str()).unwrap_or("txt"),
+                            line,
+                            column,
+                            &theme().syntax,
+                        );
+                        Notification::info(inspection.describe())
+                    },
+                    _ => Notification::error("Open a file to inspect its syntax token"),
+                });
+            },
+            "Manage Plugins" => {
+                self.settings_open = true;
+                self.settings_section = "plugins".to_string();
+                self.theme_dropdown_open = false;
+                self.refresh_plugin_listing();
+            },
             "Go to Definition" => {
                 return iced::Task::perform(async {}, |_| Message::GoToDefinition);
             },

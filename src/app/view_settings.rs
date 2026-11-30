@@ -4,7 +4,7 @@ use super::*;
 
 impl App {
     pub(super) fn view_command_input_bar(&self) -> Element<'_, Message> {
-        let input = text_input(":", &self.command_input.input)
+        let input = ui_text_input(":", &self.command_input.input)
             .id(self.command_input_id.clone())
             .on_input(Message::CommandInputChanged)
             .on_submit(Message::CommandInputSubmit)
@@ -45,6 +45,7 @@ impl App {
             ("preferences", "Preferences"),
             ("providers", "Providers"),
             ("wakatime", "WakaTime"),
+            ("plugins", "Plugins"),
         ];
         #[cfg(feature = "unstable-comet")]
         sections.push(("developer", "Developer"));
@@ -54,6 +55,7 @@ impl App {
             ("preferences", "Preferences"),
             ("providers", "Providers"),
             ("wakatime", "WakaTime"),
+            ("plugins", "Plugins"),
         ];
 
         let nav_items: Vec<Element<'_, Message>> = sections
@@ -71,7 +73,7 @@ impl App {
                     None
                 };
 
-                button(text(label).size(TEXT_MD).color(label_color))
+                button(ui_text(label).size(text_md()).color(label_color))
                     .on_press(Message::SettingsNavigate(key.to_string()))
                     .style(move |_theme, _status| button::Style {
                         background: bg,
@@ -80,19 +82,19 @@ impl App {
                         ..Default::default()
                     })
                     .padding(iced::Padding {
-                        top: SPACE_2,
-                        right: SPACE_4,
-                        bottom: SPACE_2,
-                        left: SPACE_4,
+                        top: space_2(),
+                        right: space_4(),
+                        bottom: space_2(),
+                        left: space_4(),
                     })
                     .width(Length::Fill)
                     .into()
             })
             .collect();
 
-        let nav_header = text("Settings").size(14).color(theme().text_primary);
+        let nav_header = ui_text("Settings").size(14).color(theme().text_primary);
 
-        let close_btn = button(text("×").size(16).color(theme().text_muted))
+        let close_btn = button(ui_text("×").size(16).color(theme().text_muted))
             .on_press(Message::ToggleSettings)
             .style(|_theme, _status| button::Style {
                 background: None,
@@ -102,18 +104,18 @@ impl App {
             })
             .padding(iced::Padding {
                 top: 2.0,
-                right: SPACE_2,
+                right: space_2(),
                 bottom: 2.0,
-                left: SPACE_2,
+                left: space_2(),
             });
 
         let nav_top = row![nav_header, Space::new().width(Length::Fill), close_btn]
             .align_y(iced::Alignment::Center)
             .padding(iced::Padding {
-                top: SPACE_3,
-                right: SPACE_3,
-                bottom: SPACE_2,
-                left: SPACE_4,
+                top: space_3(),
+                right: space_3(),
+                bottom: space_2(),
+                left: space_4(),
             });
 
         let separator = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
@@ -129,7 +131,7 @@ impl App {
             iced::Padding {
                 top: 0.0,
                 right: 0.0,
-                bottom: SPACE_2,
+                bottom: space_2(),
                 left: 0.0,
             },
         )))
@@ -153,6 +155,7 @@ impl App {
             "preferences" => self.view_settings_preferences(),
             "providers" => self.view_settings_providers(),
             "wakatime" => self.view_settings_wakatime(),
+            "plugins" => self.view_settings_plugins(),
             #[cfg(feature = "unstable-comet")]
             "developer" => self.view_settings_developer(),
             _ => self.view_settings_general(),
@@ -206,9 +209,9 @@ impl App {
     pub(super) fn view_settings_general(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        let heading = text("General").size(18).color(theme().text_primary);
-        let desc = text("General application settings and information.")
-            .size(TEXT_SM)
+        let heading = ui_text("General").size(18).color(theme().text_primary);
+        let desc = ui_text("General application settings and information.")
+            .size(text_sm())
             .color(theme().text_muted);
 
         let separator = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
@@ -218,35 +221,35 @@ impl App {
             });
 
         let version_row = row![
-            text("Version")
-                .size(TEXT_MD)
+            ui_text("Version")
+                .size(text_md())
                 .color(theme().text_muted)
                 .width(Length::Fixed(140.0)),
-            text(crate::features::updater::CURRENT_VERSION)
-                .size(TEXT_MD)
+            ui_text(crate::features::updater::CURRENT_VERSION)
+                .size(text_md())
                 .color(theme().text_primary),
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .align_y(iced::Alignment::Center);
 
         let app_name_row = row![
-            text("Application")
-                .size(TEXT_MD)
+            ui_text("Application")
+                .size(text_md())
                 .color(theme().text_muted)
                 .width(Length::Fixed(140.0)),
-            text("Pinel Editor").size(TEXT_MD).color(theme().text_primary),
+            ui_text("Pinel Editor").size(text_md()).color(theme().text_primary),
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .align_y(iced::Alignment::Center);
 
         let framework_row = row![
-            text("Framework")
-                .size(TEXT_MD)
+            ui_text("Framework")
+                .size(text_md())
                 .color(theme().text_muted)
                 .width(Length::Fixed(140.0)),
-            text("iced 0.14").size(TEXT_MD).color(theme().text_primary),
+            ui_text("iced 0.14").size(text_md()).color(theme().text_primary),
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .align_y(iced::Alignment::Center);
 
         column![
@@ -256,36 +259,36 @@ impl App {
             app_name_row,
             version_row,
             framework_row,
-            Space::new().height(SPACE_2),
-            text("Updates").size(TEXT_LG).color(theme().text_primary),
+            Space::new().height(space_2()),
+            ui_text("Updates").size(text_lg()).color(theme().text_primary),
             iced::widget::checkbox(!self.update_state.disabled)
                 .label("Automatically check for updates")
-                .text_size(TEXT_MD)
+                .text_size(text_md())
                 .size(18)
-                .spacing(SPACE_2)
+                .spacing(space_2())
                 .style(settings_update_checkbox_style)
                 .on_toggle(Message::ToggleAutomaticUpdates),
             row![
                 button(
-                    text(if self.update_check_in_flight {
+                    ui_text(if self.update_check_in_flight {
                         "Checking…"
                     } else {
                         "Check for updates"
                     })
-                    .size(TEXT_MD)
+                    .size(text_md())
                 )
                 .style(settings_action_style)
                 .padding([6, 10])
                 .on_press_maybe((!self.update_check_in_flight).then_some(Message::CheckForUpdate)),
-                button(text("What's New →").size(TEXT_MD))
+                button(ui_text("What's New →").size(text_md()))
                     .style(settings_action_style)
                     .padding([6, 10])
                     .on_press(Message::ShowReleaseNotes),
             ]
-            .spacing(SPACE_2),
-            text(&self.update_status).size(TEXT_SM).color(theme().text_muted)
+            .spacing(space_2()),
+            ui_text(&self.update_status).size(text_sm()).color(theme().text_muted)
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .width(Length::Fill)
         .into()
     }
@@ -294,27 +297,27 @@ impl App {
         let prefs = &self.editor_preferences;
         let control = |label: &'static str, value: String, decrease, increase| {
             column![
-                text(label).size(TEXT_MD).color(theme().text_primary),
+                ui_text(label).size(text_md()).color(theme().text_primary),
                 row![
-                    button(text("−").size(TEXT_LG))
+                    button(ui_text("−").size(text_lg()))
                         .style(settings_action_style)
                         .on_press(decrease)
                         .padding([4, 12]),
-                    text(value).size(TEXT_MD).color(theme().text_primary).width(80).center(),
-                    button(text("+").size(TEXT_LG))
+                    ui_text(value).size(text_md()).color(theme().text_primary).width(80).center(),
+                    button(ui_text("+").size(text_lg()))
                         .style(settings_action_style)
                         .on_press(increase)
                         .padding([4, 12]),
                 ]
-                .spacing(SPACE_2)
+                .spacing(space_2())
                 .align_y(iced::Alignment::Center),
             ]
-            .spacing(SPACE_1)
+            .spacing(space_1())
         };
         column![
-            text("Text and display").size(TEXT_LG).color(theme().text_primary),
-            text("Changes preview immediately. Use Save Preferences to keep them.")
-                .size(TEXT_SM)
+            ui_text("Text and display").size(text_lg()).color(theme().text_primary),
+            ui_text("Changes preview immediately. Use Save Preferences to keep them.")
+                .size(text_sm())
                 .color(theme().text_muted),
             control(
                 "UI zoom",
@@ -335,31 +338,80 @@ impl App {
                 Message::SettingsTerminalFontSizeChanged(prefs.terminal_font_size + 1.0)
             ),
             column![
-                text("Code text weight").size(TEXT_MD).color(theme().text_primary),
+                ui_text("UI font family").size(text_md()),
+                ui_text_input("SF Pro or an installed font family", &prefs.ui_font_family)
+                    .on_input(|value| Message::SettingsAppearanceChanged("ui_font_family", prefs::OptionValue::Text(value)))
+                    .font(appearance().ui_font),
+                ui_text("Code and terminal font family").size(text_md()),
+                ui_text_input("Fira Code or monospace", &prefs.code_font_family)
+                    .on_input(|value| Message::SettingsAppearanceChanged("code_font_family", prefs::OptionValue::Text(value)))
+                    .font(appearance().ui_font),
+                ui_text("Installed fonts are resolved by family name; unavailable fonts use system fallback.")
+                    .size(text_sm()).color(theme().text_muted),
+            ].spacing(space_2()),
+            control(
+                "UI text size",
+                format!("{:.0}%", prefs.ui_text_scale * 100.0),
+                appearance_number("ui_text_scale", prefs.ui_text_scale - 0.1, 0.8, 1.5),
+                appearance_number("ui_text_scale", prefs.ui_text_scale + 0.1, 0.8, 1.5)
+            ),
+            control(
+                "Code line height",
+                format!("{:.1}×", prefs.code_line_height),
+                appearance_number("code_line_height", prefs.code_line_height - 0.1, 1.0, 2.5),
+                appearance_number("code_line_height", prefs.code_line_height + 0.1, 1.0, 2.5)
+            ),
+            control(
+                "Spacing",
+                format!("{:.0}%", prefs.spacing_scale * 100.0),
+                appearance_number("spacing_scale", prefs.spacing_scale - 0.1, 0.5, 2.0),
+                appearance_number("spacing_scale", prefs.spacing_scale + 0.1, 0.5, 2.0)
+            ),
+            control(
+                "Corner radius",
+                format!("{:.0}%", prefs.radius_scale * 100.0),
+                appearance_number("radius_scale", prefs.radius_scale - 0.1, 0.0, 2.0),
+                appearance_number("radius_scale", prefs.radius_scale + 0.1, 0.0, 2.0)
+            ),
+            control(
+                "Sidebar width",
+                format!("{:.0} px", prefs.sidebar_width),
+                appearance_number("sidebar_width", prefs.sidebar_width - 20.0, 220.0, 500.0),
+                appearance_number("sidebar_width", prefs.sidebar_width + 20.0, 220.0, 500.0)
+            ),
+            row![
+                ui_text("File icons").size(text_md()),
+                iced::widget::pick_list(
+                    ["default", "minimal"], Some(prefs.icon_theme.as_str()),
+                    |value| Message::SettingsAppearanceChanged("icon_theme", prefs::OptionValue::Text(value.into())),
+                ).font(appearance().ui_font),
+            ].spacing(space_2()),
+            column![
+                ui_text("Code text weight").size(text_md()).color(theme().text_primary),
                 button(
-                    text(if prefs.medium_code_font {
+                    ui_text(if prefs.medium_code_font {
                         "Medium"
                     } else {
                         "Regular"
                     })
-                    .size(TEXT_MD)
+                    .size(text_md())
                 )
                 .style(settings_action_style)
                 .on_press(Message::SettingsToggleCodeWeight)
                 .padding([8, 12]),
             ]
-            .spacing(SPACE_1),
+            .spacing(space_1()),
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .into()
     }
 
     pub(super) fn view_settings_preferences(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        let heading = text("Preferences").size(18).color(theme().text_primary);
-        let desc = text("Configure editor behavior, formatting, and appearance.")
-            .size(TEXT_SM)
+        let heading = ui_text("Preferences").size(18).color(theme().text_primary);
+        let desc = ui_text("Configure editor behavior, formatting, and appearance.")
+            .size(text_sm())
             .color(theme().text_muted);
 
         let separator = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
@@ -370,22 +422,22 @@ impl App {
 
         let tab_size_row = row![
             column![
-                text("Tab Size").size(TEXT_MD).color(theme().text_muted),
-                text("Number of spaces per indentation level")
-                    .size(TEXT_XS)
+                ui_text("Tab Size").size(text_md()).color(theme().text_muted),
+                ui_text("Number of spaces per indentation level")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            text_input("4", &self.editor_preferences.tab_size.to_string())
+            ui_text_input("4", &self.editor_preferences.tab_size.to_string())
                 .on_input(Message::SettingsTabSizeChanged)
-                .size(TEXT_MD)
+                .size(text_md())
                 .align_x(iced::Alignment::Center)
-                .padding(SETTINGS_CONTROL_PADDING)
+                .padding(settings_control_padding())
                 .style(settings_input_style)
                 .width(Length::Fixed(80.0)),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let spaces_label = if self.editor_preferences.use_spaces {
@@ -395,14 +447,14 @@ impl App {
         };
         let spaces_row = row![
             column![
-                text("Indent Using").size(TEXT_MD).color(theme().text_muted),
-                text("Choose between spaces or tabs for indentation")
-                    .size(TEXT_XS)
+                ui_text("Indent Using").size(text_md()).color(theme().text_muted),
+                ui_text("Choose between spaces or tabs for indentation")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(spaces_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(spaces_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleUseSpaces)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -414,9 +466,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let auto_indent_label = if self.editor_preferences.auto_indent_enabled {
@@ -426,14 +478,14 @@ impl App {
         };
         let auto_indent_row = row![
             column![
-                text("Auto-Indent").size(TEXT_MD).color(theme().text_muted),
-                text("Copy the previous line's indentation on Enter")
-                    .size(TEXT_XS)
+                ui_text("Auto-Indent").size(text_md()).color(theme().text_muted),
+                ui_text("Copy the previous line's indentation on Enter")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(auto_indent_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(auto_indent_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleAutoIndent)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -445,9 +497,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let show_whitespace_label = if self.editor_preferences.show_whitespace {
@@ -457,14 +509,14 @@ impl App {
         };
         let show_whitespace_row = row![
             column![
-                text("Show Whitespace").size(TEXT_MD).color(theme().text_muted),
-                text("Draw spaces as \u{b7} and tabs as \u{2192}")
-                    .size(TEXT_XS)
+                ui_text("Show Whitespace").size(text_md()).color(theme().text_muted),
+                ui_text("Draw spaces as \u{b7} and tabs as \u{2192}")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(show_whitespace_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(show_whitespace_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleShowWhitespace)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -476,9 +528,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let show_breadcrumbs_label = if self.editor_preferences.show_breadcrumbs {
@@ -488,14 +540,14 @@ impl App {
         };
         let show_breadcrumbs_row = row![
             column![
-                text("Show Breadcrumbs").size(TEXT_MD).color(theme().text_muted),
-                text("Project, file and symbol path under the tab bar")
-                    .size(TEXT_XS)
+                ui_text("Show Breadcrumbs").size(text_md()).color(theme().text_muted),
+                ui_text("Project, file and symbol path under the tab bar")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(show_breadcrumbs_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(show_breadcrumbs_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleShowBreadcrumbs)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -507,9 +559,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let vim_mode_label = if self.editor_preferences.vim_mode_enabled {
@@ -519,14 +571,14 @@ impl App {
         };
         let vim_mode_row = row![
             column![
-                text("Vim Mode").size(TEXT_MD).color(theme().text_muted),
-                text("Start new tabs in Vim mode (toggle per-tab with Ctrl+Alt+V)")
-                    .size(TEXT_XS)
+                ui_text("Vim Mode").size(text_md()).color(theme().text_muted),
+                ui_text("Start new tabs in Vim mode (toggle per-tab with Ctrl+Alt+V)")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(vim_mode_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(vim_mode_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleVimMode)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -538,9 +590,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let discord_rpc_label = if self.editor_preferences.discord_rpc_enabled {
@@ -550,14 +602,14 @@ impl App {
         };
         let discord_rpc_row = row![
             column![
-                text("Discord Rich Presence").size(TEXT_MD).color(theme().text_muted),
-                text("Show the file you're editing as your Discord status")
-                    .size(TEXT_XS)
+                ui_text("Discord Rich Presence").size(text_md()).color(theme().text_muted),
+                ui_text("Show the file you're editing as your Discord status")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(discord_rpc_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(discord_rpc_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleDiscordRpc)
                 .style(|_theme, _stats| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -569,9 +621,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let restore_session_label = if self.editor_preferences.restore_session_enabled {
@@ -581,14 +633,14 @@ impl App {
         };
         let restore_session_row = row![
             column![
-                text("Restore Last Session").size(TEXT_MD).color(theme().text_muted),
-                text("Reopen the last folder, tabs, and cursor positions on launch")
-                    .size(TEXT_XS)
+                ui_text("Restore Last Session").size(text_md()).color(theme().text_muted),
+                ui_text("Reopen the last folder, tabs, and cursor positions on launch")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(restore_session_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(restore_session_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleRestoreSession)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -600,9 +652,9 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let autosave_label = if self.editor_preferences.autosave_enabled {
@@ -613,14 +665,14 @@ impl App {
 
         let autosave_toggle_row = row![
             column![
-                text("Autosave").size(TEXT_MD).color(theme().text_muted),
-                text("Automatically save modified files")
-                    .size(TEXT_XS)
+                ui_text("Autosave").size(text_md()).color(theme().text_muted),
+                ui_text("Automatically save modified files")
+                    .size(text_xs())
                     .color(theme().text_muted)
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(autosave_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(autosave_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleAutosave)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -632,32 +684,32 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let autosave_interval_row = row![
             column![
-                text("Autosave Interval").size(TEXT_MD).color(theme().text_muted),
-                text("Delay in milliseconds before autosaving (30-1000)")
-                    .size(TEXT_XS)
+                ui_text("Autosave Interval").size(text_md()).color(theme().text_muted),
+                ui_text("Delay in milliseconds before autosaving (30-1000)")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            text_input(
+            ui_text_input(
                 "300",
                 &self.editor_preferences.autosave_interval_ms.to_string()
             )
             .on_input(Message::SettingsAutosaveIntervalChanged)
-            .size(TEXT_MD)
+            .size(text_md())
             .align_x(iced::Alignment::Center)
-            .padding(SETTINGS_CONTROL_PADDING)
+            .padding(settings_control_padding())
             .style(settings_input_style)
             .width(Length::Fixed(100.0)),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let tab_drag_label = if self.editor_preferences.tab_drag_floating {
@@ -667,14 +719,14 @@ impl App {
         };
         let tab_drag_row = row![
             column![
-                text("Tab Drag Style").size(TEXT_MD).color(theme().text_muted),
-                text("Floating: ghost follows cursor  ·  Static: tabs shift live")
-                    .size(TEXT_XS)
+                ui_text("Tab Drag Style").size(text_md()).color(theme().text_muted),
+                ui_text("Floating: ghost follows cursor  ·  Static: tabs shift live")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            button(text(tab_drag_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(tab_drag_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleTabDragFloating)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(theme().bg_secondary)),
@@ -686,43 +738,43 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING),
+                .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let line_number_width_row = row![
             column![
-                text("Line Number Width").size(TEXT_MD).color(theme().text_muted),
-                text("Gutter width in pixels (20\u{2013}120)")
-                    .size(TEXT_XS)
+                ui_text("Line Number Width").size(text_md()).color(theme().text_muted),
+                ui_text("Gutter width in pixels (20\u{2013}120)")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
-            text_input("40", &self.editor_preferences.line_number_width.to_string())
+            ui_text_input("40", &self.editor_preferences.line_number_width.to_string())
                 .on_input(Message::SettingsLineNumberWidthChanged)
-                .size(TEXT_MD)
+                .size(text_md())
                 .align_x(iced::Alignment::Center)
-                .padding(SETTINGS_CONTROL_PADDING)
+                .padding(settings_control_padding())
                 .style(settings_input_style)
                 .width(Length::Fixed(80.0)),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let all_themes: Vec<&str> = self.theme_names.iter().map(String::as_str).collect();
 
         let dropdown_trigger = button(
             row![
-                text(&self.active_theme_name).size(TEXT_MD).color(theme().text_primary),
+                ui_text(&self.active_theme_name).size(text_md()).color(theme().text_primary),
                 Space::new().width(Length::Fill),
-                text(if self.theme_dropdown_open {
+                ui_text(if self.theme_dropdown_open {
                     "▲"
                 } else {
                     "▼"
                 })
-                .size(TEXT_XS)
+                .size(text_xs())
                 .color(theme().text_muted),
             ]
             .align_y(iced::Alignment::Center),
@@ -735,15 +787,15 @@ impl App {
             border: iced::Border {
                 color: Color::from_rgba(1.0, 1.0, 1.0, 0.10),
                 width: 1.0,
-                radius: RADIUS_SM.into(),
+                radius: radius_sm().into(),
             },
             text_color: theme().text_primary,
             ..Default::default()
         })
         .padding(iced::Padding {
-            top: SPACE_2,
-            right: SPACE_3,
-            bottom: SPACE_2,
+            top: space_2(),
+            right: space_3(),
+            bottom: space_2(),
             left: 14.0,
         })
         .width(Length::Fixed(220.0));
@@ -765,16 +817,16 @@ impl App {
                 let name_str = name.to_string();
                 let item = button(
                     row![
-                        text(if is_active {
+                        ui_text(if is_active {
                             "●"
                         } else {
                             "○"
                         })
-                        .size(TEXT_XS)
+                        .size(text_xs())
                         .color(item_color),
-                        text(*name).size(TEXT_MD).color(item_color),
+                        ui_text(*name).size(text_md()).color(item_color),
                     ]
-                    .spacing(SPACE_2)
+                    .spacing(space_2())
                     .align_y(iced::Alignment::Center),
                 )
                 .on_press(if *name == "Custom (theme.lua)" {
@@ -805,35 +857,35 @@ impl App {
 
         let theme_row = row![
             column![
-                text("Color Theme").size(TEXT_MD).color(theme().text_muted),
-                text("Select a color theme for the editor")
-                    .size(TEXT_XS)
+                ui_text("Color Theme").size(text_md()).color(theme().text_muted),
+                ui_text("Select a color theme for the editor")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
             column(dropdown_items).spacing(0).width(Length::Fixed(220.0)),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Start);
 
         let follow_system = self.editor_preferences.follow_system_appearance;
         let follow_system_row = row![
             column![
-                text("Match System Appearance").size(TEXT_MD).color(theme().text_muted),
-                text("Switch between a light and a dark theme with your system")
-                    .size(TEXT_XS)
+                ui_text("Match System Appearance").size(text_md()).color(theme().text_muted),
+                ui_text("Switch between a light and a dark theme with your system")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
             button(
-                text(if follow_system {
+                ui_text(if follow_system {
                     "Enabled"
                 } else {
                     "Disabled"
                 })
-                .size(TEXT_MD)
+                .size(text_md())
                 .color(theme().text_primary)
             )
             .on_press(Message::SettingsToggleFollowSystemAppearance)
@@ -847,9 +899,9 @@ impl App {
                 text_color: theme().text_primary,
                 ..Default::default()
             })
-            .padding(SETTINGS_CONTROL_PADDING),
+            .padding(settings_control_padding()),
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let appearance_picker = |label: &'static str,
@@ -859,8 +911,8 @@ impl App {
          -> Element<'_, Message> {
             row![
                 column![
-                    text(label).size(TEXT_MD).color(theme().text_muted),
-                    text(hint).size(TEXT_XS).color(theme().text_muted),
+                    ui_text(label).size(text_md()).color(theme().text_muted),
+                    ui_text(hint).size(text_xs()).color(theme().text_muted),
                 ]
                 .spacing(2)
                 .width(Length::FillPortion(2)),
@@ -869,10 +921,10 @@ impl App {
                     Some(selected.to_string()),
                     on_select,
                 )
-                .text_size(TEXT_MD)
+                .text_size(text_md())
                 .width(Length::Fixed(220.0)),
             ]
-            .spacing(SPACE_4)
+            .spacing(space_4())
             .align_y(iced::Alignment::Center)
             .into()
         };
@@ -894,30 +946,31 @@ impl App {
                     Message::SettingsSelectDarkTheme,
                 ),
             ]
-            .spacing(SPACE_3)
+            .spacing(space_3())
             .into()
         } else {
             theme_row.into()
         };
 
-        let save_btn = button(text("Save Preferences").size(TEXT_MD).color(theme().text_primary))
-            .on_press(Message::SettingsSavePreferences)
-            .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
-                border: iced::Border {
-                    color: theme().accent.scale_alpha(0.4),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                text_color: theme().text_primary,
-                ..Default::default()
-            })
-            .padding(iced::Padding {
-                top: SPACE_2,
-                right: 20.0,
-                bottom: SPACE_2,
-                left: 20.0,
-            });
+        let save_btn =
+            button(ui_text("Save Preferences").size(text_md()).color(theme().text_primary))
+                .on_press(Message::SettingsSavePreferences)
+                .style(|_theme, _status| button::Style {
+                    background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
+                    border: iced::Border {
+                        color: theme().accent.scale_alpha(0.4),
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    text_color: theme().text_primary,
+                    ..Default::default()
+                })
+                .padding(iced::Padding {
+                    top: space_2(),
+                    right: 20.0,
+                    bottom: space_2(),
+                    left: 20.0,
+                });
 
         column![
             heading,
@@ -1025,7 +1078,7 @@ impl App {
             Space::new().height(Length::Fixed(8.0)),
             save_btn,
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .width(Length::Fill)
         .into()
     }
@@ -1034,9 +1087,9 @@ impl App {
     pub(super) fn view_settings_developer(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        let heading = text("Developer").size(18).color(theme().text_primary);
-        let desc = text("Debug logging and development tools. Logs may contain sensitive data.")
-            .size(TEXT_SM)
+        let heading = ui_text("Developer").size(18).color(theme().text_primary);
+        let desc = ui_text("Debug logging and development tools. Logs may contain sensitive data.")
+            .size(text_sm())
             .color(theme().text_muted);
 
         let separator = container(Space::new().width(Length::Fill).height(Length::Fixed(1.0)))
@@ -1051,7 +1104,7 @@ impl App {
             "Disabled"
         };
         let developer_mode_btn =
-            button(text(developer_mode_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(developer_mode_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::SettingsToggleDeveloperMode)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(
@@ -1069,20 +1122,20 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING);
+                .padding(settings_control_padding());
 
         let developer_mode_row = row![
             column![
-                text("Developer Mode").size(TEXT_MD).color(theme().text_muted),
-                text("Enable debug logging for LSP events and actions")
-                    .size(TEXT_XS)
+                ui_text("Developer Mode").size(text_md()).color(theme().text_muted),
+                ui_text("Enable debug logging for LSP events and actions")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
             developer_mode_btn,
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         let lsp_enabled_label = if self.lsp_enabled {
@@ -1091,7 +1144,7 @@ impl App {
             "Disabled"
         };
         let lsp_status_btn =
-            button(text(lsp_enabled_label).size(TEXT_MD).color(theme().text_primary))
+            button(ui_text(lsp_enabled_label).size(text_md()).color(theme().text_primary))
                 .on_press(Message::ToggleLsp)
                 .style(|_theme, _status| button::Style {
                     background: Some(Background::Color(if self.lsp_enabled {
@@ -1107,31 +1160,32 @@ impl App {
                     text_color: theme().text_primary,
                     ..Default::default()
                 })
-                .padding(SETTINGS_CONTROL_PADDING);
+                .padding(settings_control_padding());
 
         let lsp_row = row![
             column![
-                text("LSP Support").size(TEXT_MD).color(theme().text_muted),
-                text("Enable Language Server Protocol for autocompletion and hover")
-                    .size(TEXT_XS)
+                ui_text("LSP Support").size(text_md()).color(theme().text_muted),
+                ui_text("Enable Language Server Protocol for autocompletion and hover")
+                    .size(text_xs())
                     .color(theme().text_muted),
             ]
             .spacing(2)
             .width(Length::FillPortion(2)),
             lsp_status_btn,
         ]
-        .spacing(SPACE_4)
+        .spacing(space_4())
         .align_y(iced::Alignment::Center);
 
         // ── LSP server availability ──────────────────────────────────────────
         let server_status = crate::lsp_setup::lsp_server_status();
 
-        let server_status_heading = text("LSP Servers").size(TEXT_MD).color(theme().text_muted);
+        let server_status_heading =
+            ui_text("LSP Servers").size(text_md()).color(theme().text_muted);
 
-        let server_status_desc = text(
+        let server_status_desc = ui_text(
             "Language servers found on PATH. Install missing servers to enable LSP for those languages."
         )
-        .size(TEXT_XS)
+        .size(text_xs())
         .color(theme().text_muted);
 
         let server_rows: Vec<Element<'_, Message>> = server_status
@@ -1150,10 +1204,13 @@ impl App {
                     ),
                 };
                 row![
-                    text(icon).size(TEXT_XS).color(icon_color).width(Length::Fixed(14.0)),
-                    text(*key).size(TEXT_SM).color(theme().text_muted).width(Length::Fixed(240.0)),
-                    text(status_text)
-                        .size(TEXT_XS)
+                    ui_text(icon).size(text_xs()).color(icon_color).width(Length::Fixed(14.0)),
+                    ui_text(*key)
+                        .size(text_sm())
+                        .color(theme().text_muted)
+                        .width(Length::Fixed(240.0)),
+                    ui_text(status_text)
+                        .size(text_xs())
                         .color(if path_opt.is_some() {
                             theme().text_muted
                         } else {
@@ -1161,7 +1218,7 @@ impl App {
                         })
                         .width(Length::Fill),
                 ]
-                .spacing(SPACE_2)
+                .spacing(space_2())
                 .align_y(iced::Alignment::Center)
                 .into()
             })
@@ -1180,9 +1237,9 @@ impl App {
         )
         .padding(iced::Padding {
             top: 10.0,
-            right: SPACE_3,
+            right: space_3(),
             bottom: 10.0,
-            left: SPACE_3,
+            left: space_3(),
         })
         .width(Length::Fill)
         .style(|_theme| container::Style {
@@ -1190,30 +1247,33 @@ impl App {
             border: iced::Border {
                 color: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
                 width: 1.0,
-                radius: RADIUS_SM.into(),
+                radius: radius_sm().into(),
             },
             ..Default::default()
         });
 
-        let clear_logs_btn = button(text("Clear Logs").size(TEXT_MD).color(theme().text_primary))
-            .on_press(Message::ClearDeveloperLogs)
-            .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(theme().bg_secondary)),
-                border: iced::Border {
-                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                text_color: theme().text_primary,
-                ..Default::default()
-            })
-            .padding(SETTINGS_CONTROL_PADDING);
+        let clear_logs_btn =
+            button(ui_text("Clear Logs").size(text_md()).color(theme().text_primary))
+                .on_press(Message::ClearDeveloperLogs)
+                .style(|_theme, _status| button::Style {
+                    background: Some(Background::Color(theme().bg_secondary)),
+                    border: iced::Border {
+                        color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    text_color: theme().text_primary,
+                    ..Default::default()
+                })
+                .padding(settings_control_padding());
 
         let log_count = self.developer_logs.len();
         let logs_header = row![
-            text("Debug Logs").size(TEXT_MD).color(theme().text_muted),
+            ui_text("Debug Logs").size(text_md()).color(theme().text_muted),
             Space::new().width(Length::Fill),
-            text(format!("{} entries", log_count)).size(TEXT_XS).color(theme().text_muted),
+            ui_text(format!("{} entries", log_count))
+                .size(text_xs())
+                .color(theme().text_muted),
             clear_logs_btn,
         ]
         .align_y(iced::Alignment::Center);
@@ -1235,15 +1295,15 @@ impl App {
                 let msg = msg.clone();
                 let time_str = time_str.clone();
                 container(row![
-                    text(time_str).size(TEXT_XS).color(theme().text_muted),
+                    ui_text(time_str).size(text_xs()).color(theme().text_muted),
                     Space::new().width(Length::Fixed(8.0)),
-                    text(msg).size(TEXT_XS).color(theme().text_primary).width(Length::Fill),
+                    ui_text(msg).size(text_xs()).color(theme().text_primary).width(Length::Fill),
                 ])
                 .padding(iced::Padding {
                     top: 2.0,
-                    right: SPACE_2,
+                    right: space_2(),
                     bottom: 2.0,
-                    left: SPACE_2,
+                    left: space_2(),
                 })
                 .style(|_theme| container::Style {
                     background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.02))),
@@ -1255,11 +1315,11 @@ impl App {
 
         let logs_panel: Element<'_, Message> = if log_entries.is_empty() {
             container(
-                text("No logs yet. Enable developer mode and trigger actions to see logs.")
-                    .size(TEXT_XS)
+                ui_text("No logs yet. Enable developer mode and trigger actions to see logs.")
+                    .size(text_xs())
                     .color(theme().text_muted),
             )
-            .padding(SPACE_4)
+            .padding(space_4())
             .into()
         } else {
             scrollable(column(log_entries).spacing(2)).height(Length::Fixed(300.0)).into()
@@ -1295,14 +1355,14 @@ impl App {
             Space::new().height(Length::Fixed(8.0)),
             logs_panel,
         ]
-        .spacing(SPACE_3)
+        .spacing(space_3())
         .width(Length::Fill)
         .into()
     }
 
     pub(super) fn view_startup_page(&self) -> iced::Element<'_, Message> {
         use iced::{
-            widget::{column, container, row, text, Space},
+            widget::{column, container, row, Space},
             Background, Color, Length,
         };
 
@@ -1372,14 +1432,14 @@ impl App {
             iced::widget::button(
                 row![
                     column![
-                        text(label).size(TEXT_MD).color(theme().text_primary),
-                        text(sublabel).size(TEXT_XS).color(theme().text_muted),
+                        ui_text(label).size(text_md()).color(theme().text_primary),
+                        ui_text(sublabel).size(text_xs()).color(theme().text_muted),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
                     icon_container,
                 ]
-                .spacing(SPACE_4)
+                .spacing(space_4())
                 .align_y(iced::Alignment::Center),
             )
             .on_press(msg)
@@ -1391,9 +1451,9 @@ impl App {
             })
             .padding(iced::Padding {
                 top: 10.0,
-                right: SPACE_4,
+                right: space_4(),
                 bottom: 10.0,
-                left: SPACE_4,
+                left: space_4(),
             })
             .width(Length::Fill)
             .into()
@@ -1415,24 +1475,24 @@ impl App {
                 };
                 iced::widget::button(
                     row![
-                        text(if is_selected {
+                        ui_text(if is_selected {
                             "●"
                         } else {
                             "○"
                         })
-                        .size(TEXT_XS)
+                        .size(text_xs())
                         .color(if is_selected {
                             theme().accent
                         } else {
                             theme().text_muted
                         }),
-                        text(name).size(TEXT_MD).color(if is_selected {
+                        ui_text(name).size(text_md()).color(if is_selected {
                             theme().text_primary
                         } else {
                             theme().text_muted
                         }),
                     ]
-                    .spacing(SPACE_2)
+                    .spacing(space_2())
                     .align_y(iced::Alignment::Center),
                 )
                 .on_press(Message::StartupThemeSelected(name.to_string()))
@@ -1447,9 +1507,9 @@ impl App {
                     ..Default::default()
                 })
                 .padding(iced::Padding {
-                    top: SPACE_2,
+                    top: space_2(),
                     right: 14.0,
-                    bottom: SPACE_2,
+                    bottom: space_2(),
                     left: 14.0,
                 })
                 .width(Length::Fill)
@@ -1462,9 +1522,9 @@ impl App {
         while iter.peek().is_some() {
             let a = iter.next().unwrap();
             if let Some(b) = iter.next() {
-                theme_rows.push(row![a, b].spacing(SPACE_2).into());
+                theme_rows.push(row![a, b].spacing(space_2()).into());
             } else {
-                theme_rows.push(row![a].spacing(SPACE_2).into());
+                theme_rows.push(row![a].spacing(space_2()).into());
             }
         }
 
@@ -1472,7 +1532,7 @@ impl App {
         let mode_segment =
             |label: &'static str, selected: bool, msg: Message| -> iced::Element<'_, Message> {
                 iced::widget::button(
-                    container(text(label).size(TEXT_MD).color(if selected {
+                    container(ui_text(label).size(text_md()).color(if selected {
                         theme().on_accent
                     } else {
                         theme().text_muted
@@ -1499,10 +1559,10 @@ impl App {
                     }
                 })
                 .padding(iced::Padding {
-                    top: SPACE_2,
-                    right: SPACE_3,
-                    bottom: SPACE_2,
-                    left: SPACE_3,
+                    top: space_2(),
+                    right: space_3(),
+                    bottom: space_2(),
+                    left: space_3(),
                 })
                 .width(Length::Fill)
                 .into()
@@ -1515,32 +1575,32 @@ impl App {
                     mode_segment("Standard", !vim, Message::StartupSetVimMode(false)),
                     mode_segment("Vim", vim, Message::StartupSetVimMode(true)),
                 ]
-                .spacing(SPACE_1),
+                .spacing(space_1()),
             )
-            .padding(SPACE_1)
+            .padding(space_1())
             .width(Length::Fill)
             .style(|_t| container::Style {
                 background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
                 border: iced::Border {
                     color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
                     width: 1.0,
-                    radius: RADIUS_LG.into(),
+                    radius: radius_lg().into(),
                 },
                 ..Default::default()
             }),
-            text(if vim {
+            ui_text(if vim {
                 "hjkl navigation, normal/insert modes"
             } else {
                 "Regular keyboard editing"
             })
-            .size(TEXT_XS)
+            .size(text_xs())
             .color(theme().text_muted),
         ]
-        .spacing(SPACE_2);
+        .spacing(space_2());
 
         // text colour picked for contrast with the theme accent
         let continue_btn =
-            iced::widget::button(text("Get Started →").size(14).color(theme().on_accent))
+            iced::widget::button(ui_text("Get Started →").size(14).color(theme().on_accent))
                 .on_press(Message::StartupPageDone)
                 .style(|_t, status| iced::widget::button::Style {
                     background: Some(Background::Color(
@@ -1561,23 +1621,23 @@ impl App {
                     ..Default::default()
                 })
                 .padding(iced::Padding {
-                    top: SPACE_3,
+                    top: space_3(),
                     right: 32.0,
-                    bottom: SPACE_3,
+                    bottom: space_3(),
                     left: 32.0,
                 });
 
         let left_content = column![
-            text("Welcome to Pinel").size(28).color(theme().text_primary),
-            text("A lightweight editor built with Rust.")
-                .size(TEXT_MD)
+            ui_text("Welcome to Pinel").size(28).color(theme().text_primary),
+            ui_text("A lightweight editor built with Rust.")
+                .size(text_md())
                 .color(theme().text_muted),
             Space::new().height(Length::Fixed(24.0)),
-            text("Choose a theme").size(14).color(theme().text_muted),
+            ui_text("Choose a theme").size(14).color(theme().text_muted),
             Space::new().height(Length::Fixed(8.0)),
-            column(theme_rows).spacing(SPACE_2),
+            column(theme_rows).spacing(space_2()),
         ]
-        .spacing(SPACE_2)
+        .spacing(space_2())
         .width(Length::Fill);
 
         let left_panel = container(startup_centred(
@@ -1607,10 +1667,10 @@ impl App {
                 });
 
         let right_content = column![
-            text("Editor Mode").size(14).color(theme().text_muted),
+            ui_text("Editor Mode").size(14).color(theme().text_muted),
             editor_mode,
             Space::new().height(Length::Fixed(20.0)),
-            text("System").size(14).color(theme().text_muted),
+            ui_text("System").size(14).color(theme().text_muted),
             container(toggle(
                 "Run on Startup",
                 "Launch Pinel automatically at login",
@@ -1622,27 +1682,27 @@ impl App {
                 border: iced::Border {
                     color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
                     width: 1.0,
-                    radius: RADIUS_LG.into(),
+                    radius: radius_lg().into(),
                 },
                 ..Default::default()
             })
             .width(Length::Fill),
         ]
-        .spacing(SPACE_2)
+        .spacing(space_2())
         .width(Length::Fill);
 
         // kept outside the scrollable so it stays pinned to the bottom right
         let footer = container(
             row![
-                text("or press Enter").size(TEXT_XS).color(theme().text_muted),
+                ui_text("or press Enter").size(text_xs()).color(theme().text_muted),
                 continue_btn,
             ]
-            .spacing(SPACE_3)
+            .spacing(space_3())
             .align_y(iced::Alignment::Center),
         )
         .align_right(Length::Fill)
         .padding(iced::Padding {
-            top: SPACE_4,
+            top: space_4(),
             right: 40.0,
             bottom: 32.0,
             left: 32.0,
@@ -1701,12 +1761,14 @@ fn startup_centred(
 
 /// Padding shared by the settings toggle buttons and number inputs, so every
 /// control on the right of a row is the same height.
-const SETTINGS_CONTROL_PADDING: iced::Padding = iced::Padding {
-    top: 6.0,
-    right: SPACE_4,
-    bottom: 6.0,
-    left: SPACE_4,
-};
+fn settings_control_padding() -> iced::Padding {
+    iced::Padding {
+        top: 6.0,
+        right: space_4(),
+        bottom: 6.0,
+        left: space_4(),
+    }
+}
 
 /// A number field drawn as the same box as the settings toggle buttons, with
 /// a brighter border while it is being edited.
@@ -1787,4 +1849,12 @@ fn settings_action_style(_theme: &iced::Theme, status: button::Status) -> button
         },
         ..Default::default()
     }
+}
+
+/// A bounded appearance adjustment from a Settings stepper.
+fn appearance_number(name: &'static str, value: f32, min: f32, max: f32) -> Message {
+    Message::SettingsAppearanceChanged(
+        name,
+        prefs::OptionValue::Number(f64::from(value.clamp(min, max))),
+    )
 }

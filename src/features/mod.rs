@@ -22,5 +22,6 @@ pub mod resources;
 pub mod search;
 pub mod syntax;
 pub mod terminal;
+pub mod token_inspector;
 pub mod updater;
 pub mod virtual_list;
