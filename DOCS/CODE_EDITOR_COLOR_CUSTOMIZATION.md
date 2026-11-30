@@ -1,209 +1,164 @@
-# Code Editor Color Customization
+# Customize Pinel colours
 
-This project uses two separate theme layers for editing:
+Create themes in `~/.config/pinel/themes/`, then select them in
+**Settings → Theme**. You can change colours without rebuilding Pinel.
+For fonts, layout, Lua commands and plugins, see the
+[customization guide](CUSTOMIZATION.md).
 
-- App chrome colors: panels, tabs, status bar, sidebars in `/Users/ksukshavasi/Pinel/src/theme.rs`
-- Actual `iced-code-editor` canvas colors: editor background, gutter, line numbers, scrollbar, current-line highlight in `/Users/ksukshavasi/Pinel/src/theme.rs`
+## Start with an existing theme
 
-## What changed
+Save this as `~/.config/pinel/themes/my-nord.lua`:
 
-The real editor widget no longer uses `iced-code-editor`'s default Tokyo Night palette.
-
-Pinel now stores an explicit `editor_style` inside `ThemeColors` and applies it to every editor through:
-
-- `/Users/ksukshavasi/Pinel/src/theme.rs`
-- `/Users/ksukshavasi/Pinel/src/app.rs`
-- `/Users/ksukshavasi/Pinel/src/app/update.rs`
-- `/Users/ksukshavasi/Pinel/src/app/commands.rs`
-
-That means:
-
-- `Pinel Blueberry Dark` uses a dedicated dark editor canvas palette
-- `Pinel Blueberry Light` uses a dedicated light editor canvas palette
-- switching themes updates already-open editors
-- new editors inherit the active editor canvas palette automatically
-
-## The important type
-
-The actual editor canvas is controlled by `iced_code_editor::theme::Style`.
-
-Current Pinel alias:
-
-```rust
-use iced_code_editor::theme::Style as CodeEditorStyle;
-```
-
-Its fields are:
-
-```rust
-pub struct Style {
-    pub background: Color,
-    pub text_color: Color,
-    pub gutter_background: Color,
-    pub gutter_border: Color,
-    pub line_number_color: Color,
-    pub line_number_active_color: Color,
-    pub scrollbar_background: Color,
-    pub scroller_color: Color,
-    pub current_line_highlight: Color,
+```lua
+-- example: theme
+return {
+    name = "My Nord",
+    extends = "Nord",
+    ["accent.primary"] = "#88c0d0",
+    ["sidebar.background"] = "#242933",
+    ["syntax.comment"] = "#8190a5",
+    ["editor.current_line"] = "#88c0d018",
 }
 ```
 
-## Where to edit colors
+Choose **My Nord** in Settings. Pinel checks theme files about once a second,
+so saving the file updates the active theme and open editors. If a file fails
+to run, the last working theme stays visible and an error names the file.
+Fix the file and save again. Invalid individual colour entries are reported
+and ignored; valid entries still apply.
 
-### 1. Change Blueberry Dark editor colors
+The `name` is optional and defaults to the file stem. `extends` can name a
+built-in theme or another user theme. Use unique names; a name already loaded
+is skipped with a warning. Cycles, missing parents and inheritance chains
+longer than eight steps produce warnings.
 
-Edit the `editor_style: editor_style(...)` block in:
+Built-ins: Pinel Blueberry Dark, Pinel Blueberry Light, Catppuccin Mocha,
+Gruvbox Dark, GitHub Dark, Nord, TokyoNight and Ayu Dark.
 
-- `/Users/ksukshavasi/Pinel/src/theme.rs`
+## Palette slots and tokens
 
-Inside `fn pinel_blueberry_dark() -> ThemeColors`.
+A palette supplies a complete starting theme. Tokens override individual
+roles on top of it. Colours accept `#RRGGBB` or `#RRGGBBAA`.
 
-Current shape:
+| Palette slots | Role |
+| --- | --- |
+| `bg0`…`bg5` | Deep background through panels, editor, active rows, hover and pressed controls |
+| `fg0`…`fg5` | Main text through progressively fainter text |
+| `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `lavender` | Accent/status colours and default syntax groups |
 
-```rust
-editor_style: editor_style(
-    Color::from_rgb(0.058, 0.058, 0.090),
-    Color::from_rgb(0.772, 0.800, 0.882),
-    Color::from_rgb(0.082, 0.082, 0.122),
-    Color::from_rgb(0.149, 0.149, 0.212),
-    Color::from_rgb(0.424, 0.439, 0.525),
-    Color::from_rgb(0.058, 0.058, 0.090),
-    blue,
-    Color::from_rgba(0.647, 0.690, 0.906, 0.12),
-),
-```
+For example, save this as `~/.config/pinel/themes/my-palette.lua`:
 
-### 2. Change Blueberry Light editor colors
-
-Edit the `editor_style: editor_style(...)` block in:
-
-- `/Users/ksukshavasi/Pinel/src/theme.rs`
-
-Inside `fn pinel_blueberry_light() -> ThemeColors`.
-
-Current shape:
-
-```rust
-editor_style: editor_style(
-    Color::from_rgb(0.983, 0.985, 0.991),
-    Color::from_rgb(0.565, 0.608, 0.686),
-    Color::from_rgb(0.945, 0.949, 0.972),
-    Color::from_rgb(0.894, 0.906, 0.929),
-    Color::from_rgb(0.620, 0.635, 0.715),
-    Color::from_rgb(0.983, 0.985, 0.991),
-    blue,
-    Color::from_rgba(0.647, 0.690, 0.906, 0.14),
-),
-```
-
-### 3. Change the default mapping for custom themes
-
-If a user loads `theme.lua`, Pinel builds the editor canvas palette in:
-
-- `/Users/ksukshavasi/Pinel/src/theme.rs`
-
-Inside:
-
-```rust
-impl ThemeColors {
-    pub fn from_lua_theme(...) -> Self
-```
-
-That is the place to change how `base`, `surface0`, `surface1`, `overlay2`, and `blue` map into the actual editor widget.
-
-## What each field controls
-
-- `background`: main code area background
-- `text_color`: fallback text color used by the widget
-- `gutter_background`: line-number column background
-- `gutter_border`: divider between gutter and code area
-- `line_number_color`: line-number text (inactive lines)
-- `line_number_active_color`: line number of the line holding the cursor
-- `scrollbar_background`: scrollbar track background
-- `scroller_color`: scrollbar thumb color
-- `current_line_highlight`: highlight behind the active line
-
-## Recommended workflow
-
-1. Edit the palette block in `/Users/ksukshavasi/Pinel/src/theme.rs`
-2. Run `cargo check`
-3. Launch the app and compare against the intended light/dark reference
-4. Tune opacity values first for `current_line_highlight`
-5. Tune `gutter_background` and `gutter_border` second, because those control most of the editor's visual separation
-
-## Applying a completely custom editor palette
-
-If you want a fully named palette instead of inline values, create a helper in `/Users/ksukshavasi/Pinel/src/theme.rs`.
-
-Example:
-
-```rust
-fn my_editor_style() -> CodeEditorStyle {
-    editor_style(
-        Color::from_rgb(0.10, 0.11, 0.13),
-        Color::from_rgb(0.86, 0.88, 0.91),
-        Color::from_rgb(0.08, 0.09, 0.11),
-        Color::from_rgb(0.16, 0.18, 0.22),
-        Color::from_rgb(0.48, 0.51, 0.57),
-        Color::from_rgb(0.10, 0.11, 0.13),
-        Color::from_rgb(0.35, 0.63, 0.96),
-        Color::from_rgba(0.35, 0.63, 0.96, 0.12),
-    )
+```lua
+-- example: theme
+local background = "#18202c"
+return {
+    name = "My Palette",
+    bg2 = background,
+    purple = "#a5b4fc",
+    green = "#86efac",
+    ["syntax.keyword"] = "#c4b5fd",
+    ["editor.gutter.background"] = background,
 }
 ```
 
-Then assign it in the theme:
+Theme files run as real Lua 5.4 and must return a table with string keys and
+values. Variables, string operations and arithmetic are available. Files,
+programs, module loading and the `pinel` API are unavailable in theme files;
+execution and memory are limited. Without `extends`, the initial palette is
+Catppuccin Mocha.
 
-```rust
-ThemeColors {
-    // ...
-    editor_style: my_editor_style(),
-    syntax_theme: syn,
-}
+When inheriting, palette slots are combined first and token overrides are
+applied afterwards. An inherited token override takes precedence over a
+palette slot; override that token explicitly if you want to replace it.
+
+## Which token should I change?
+
+Put the cursor on code and run **Developer: Inspect token under cursor** from
+the command palette (`Cmd+Shift+P` on macOS, `Ctrl+Shift+P` elsewhere). The
+notification shows the syntax scope stack, the matching `syntax.*` token and
+its hex colour. This inspects text in the active editor; it does not inspect
+hovered UI elements.
+
+Common UI and editor tokens:
+
+| Token | Role |
+| --- | --- |
+| `window.background`, `sidebar.background`, `editor.pane.background` | Main areas |
+| `tab.active.background`, `tab.inactive.background`, `tabbar.background` | Tabs |
+| `statusbar.background` | Status bar |
+| `text.primary`, `text.secondary`, `text.muted`, `text.dim`, `text.placeholder` | UI text |
+| `accent.primary`, `accent.foreground` | Main accent and text on it |
+| `status.success`, `status.warning`, `status.error`, `status.info` | Status colours |
+| `control.hover`, `control.pressed`, `border.subtle`, `border.faint` | Controls and borders |
+| `editor.background`, `editor.text` | Canvas and fallback text |
+| `editor.gutter.background`, `editor.gutter.border` | Gutter |
+| `editor.line_number`, `editor.line_number.active` | Line numbers |
+| `editor.current_line`, `editor.selection`, `editor.bracket_match` | Editing highlights |
+| `editor.search_match`, `editor.search_match.current` | Search highlights |
+| `editor.whitespace`, `editor.indent_guide` | Whitespace and indentation |
+| `editor.scrollbar.background`, `editor.scroller` | Scrollbar track and thumb |
+
+Syntax tokens: `syntax.comment`, `syntax.keyword`, `syntax.function`,
+`syntax.type`, `syntax.string`, `syntax.number`, `syntax.constant`,
+`syntax.variable`, `syntax.property`, `syntax.operator`, `syntax.punctuation`,
+`syntax.foreground`, `syntax.background`, `syntax.caret`,
+`syntax.line_highlight`.
+
+Run **Generate Config Types** for the complete current token names and Lua
+completion. Unknown names and malformed colours produce visible errors;
+nearby names may be suggested.
+
+## Use theme.lua or init.lua
+
+`~/.config/pinel/theme.lua` uses the same table format and token names.
+Choose **Custom (theme.lua)** to activate it. Its displayed name is always
+Custom (theme.lua), even if the table contains a `name`.
+
+For runtime overrides, put this in `~/.config/pinel/init.lua`:
+
+```lua
+-- example: init
+pinel.opt.theme = "Nord"
+pinel.theme.set_color("accent.primary", "#88c0d0")
+pinel.theme.set_color("syntax.comment", "#8190a5")
 ```
 
-## How the style gets applied
+Run **Reload Config** after editing `init.lua`. Live theme-file reload
+rebuilds the selected file theme; use Reload Config to reapply runtime colour
+overrides. Theme files and `set_color` use the same dotted token names.
+Older names such as `base`, `mantle`, `mauve`, and `bg_primary` remain accepted
+in their respective legacy paths; use palette slots and dotted tokens for
+new configurations.
 
-Pinel applies the active `editor_style` through:
+## Follow system light and dark mode
 
-- `/Users/ksukshavasi/Pinel/src/app.rs`
+In **Settings → Theme**, enable **Match system appearance** and choose a light
+and a dark theme. User themes can be selected too. The corresponding Lua
+options are `follow_system_appearance`, `light_theme` and `dark_theme`.
 
-```rust
-pub(super) fn configured_code_editor(&self, content: &str, syntax: &str) -> CodeEditor {
-    let mut editor = iced_code_editor::CodeEditor::new(content, syntax);
-    editor.set_theme(theme().editor_style);
-    // ...
-    editor
-}
-```
+## Import TextMate colours
 
-Existing tabs are refreshed on theme change through:
+Copy an XML `.tmTheme` file into `~/.config/pinel/themes/`. Its embedded name
+(or file stem) appears in the theme picker. It can also be the parent of a Lua
+theme through `extends`, and file changes participate in automatic reload.
 
-- `/Users/ksukshavasi/Pinel/src/app.rs`
+Pinel imports foreground/background, common syntax scope colours, selection,
+caret, line highlight, gutter, accent and search highlight when present. Panel
+and muted text colours are derived from the imported foreground/background.
+Common scopes map to Pinel's syntax tokens. Language-specific distinctions,
+per-scope backgrounds and original font styles are not reproduced. VS Code
+JSON themes are not currently imported.
 
-```rust
-pub(super) fn apply_editor_theme_to_tabs(&mut self) {
-    let editor_style = theme().editor_style;
+## For contributors
 
-    for tab in &mut self.tabs {
-        if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
-            code_editor.set_theme(editor_style);
-        }
-    }
-}
-```
+- [Token registry, palette and scope rules](../src/theme.rs)
+- [Bundled theme files](../src/themes/)
+- [Discovery, inheritance and reload fingerprints](../src/config/theme_manager.rs)
+- [TextMate importer](../src/config/theme_import.rs)
+- [Editor setup and applying themes to open tabs](../src/app.rs)
+- [Canvas style fields](../crates/iced-code-editor/src/theme.rs)
+- [Highlighting engine decision](HIGHLIGHTING_DECISION.md)
 
-## If you want to change more than colors
-
-Color changes are handled in Pinel.
-
-If you want to change:
-
-- completion row spacing
-- hover padding
-- overlay border radius
-- overlay layout behavior
-- internal drawing details of the editor canvas
-
-then you likely need to patch or fork `iced-code-editor`, because those are owned by the crate, not by Pinel's local theme model.
+Run `cargo test` and `cargo clippy -- -D warnings` after code changes. The
+inspector tests compare its reported colours with syntect highlighting across
+all built-in themes.

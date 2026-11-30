@@ -14,6 +14,9 @@ use crate::config::preferences::OptionValue;
 pub mod keymap;
 pub mod stubs;
 
+#[cfg(test)]
+mod documentation_tests;
+
 use keymap::{KeyChord, UserKeymap};
 
 /// Instructions a restricted script may run before it's stopped, so a loop

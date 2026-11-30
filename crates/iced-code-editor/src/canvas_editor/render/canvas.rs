@@ -89,10 +89,12 @@ impl canvas::Program<Message> for CodeEditor {
                 }
             });
             let theme_set = THEME_SET.get_or_init(ThemeSet::load_defaults);
-            let syntax_theme = theme_set
-                .themes
-                .get("base16-ocean.dark")
-                .or_else(|| theme_set.themes.values().next());
+            let syntax_theme = self.syntax_theme().or_else(|| {
+                theme_set
+                    .themes
+                    .get("base16-ocean.dark")
+                    .or_else(|| theme_set.themes.values().next())
+            });
 
             // Normalize common language aliases/extensions used by consumers.
             let syntax_ref = match self.syntax.as_str() {
