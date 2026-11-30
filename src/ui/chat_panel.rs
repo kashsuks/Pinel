@@ -1,7 +1,8 @@
+use crate::theme::ui_text;
 use std::collections::HashMap;
 
 use iced::{
-    widget::{button, column, container, row, scrollable, text, text_input, Space},
+    widget::{button, column, container, row, scrollable, Space},
     Color, Element, Length,
 };
 
@@ -19,19 +20,23 @@ use crate::{
     },
 };
 
-const ROW_ACTION_PADDING: iced::Padding = iced::Padding {
-    top: SPACE_1,
-    right: 6.0,
-    bottom: SPACE_1,
-    left: 6.0,
-};
+fn row_action_padding() -> iced::Padding {
+    iced::Padding {
+        top: space_1(),
+        right: 6.0,
+        bottom: space_1(),
+        left: 6.0,
+    }
+}
 
-const ROW_PADDING: iced::Padding = iced::Padding {
-    top: 6.0,
-    right: 10.0,
-    bottom: 6.0,
-    left: 10.0,
-};
+fn row_padding() -> iced::Padding {
+    iced::Padding {
+        top: 6.0,
+        right: 10.0,
+        bottom: 6.0,
+        left: 10.0,
+    }
+}
 
 /// Renders the AI chat sidebar panel.
 ///
@@ -89,10 +94,10 @@ fn view_chat_history<'a>(
     rename_input_id: iced::widget::Id,
     width: f32,
 ) -> Element<'a, Message> {
-    let new_chat_button = button(text("+ New Chat").size(TEXT_MD))
+    let new_chat_button = button(ui_text("+ New Chat").size(text_md()))
         .style(tree_button_style)
         .on_press(Message::ChatNewSession)
-        .padding(ROW_PADDING)
+        .padding(row_padding())
         .width(Length::Fill);
 
     let provider_setup_prompt: Option<Element<'a, Message>> = if has_any_provider {
@@ -101,20 +106,22 @@ fn view_chat_history<'a>(
         Some(
             container(
                 column![
-                    text("Seems like you have no providers set up.")
-                        .size(TEXT_MD)
+                    ui_text("Seems like you have no providers set up.")
+                        .size(text_md())
                         .color(theme().text_primary),
-                    text("Would you like to set it up?").size(TEXT_SM).color(theme().text_muted),
-                    button(text("Set Up a Provider").size(TEXT_MD))
+                    ui_text("Would you like to set it up?")
+                        .size(text_sm())
+                        .color(theme().text_muted),
+                    button(ui_text("Set Up a Provider").size(text_md()))
                         .style(tree_button_style)
                         .on_press(Message::OpenProviderSettings)
-                        .padding(ROW_PADDING),
+                        .padding(row_padding()),
                 ]
                 .spacing(6)
                 .align_x(iced::Alignment::Center),
             )
             .width(Length::Fill)
-            .padding(ROW_PADDING)
+            .padding(row_padding())
             .style(context_menu_panel_style)
             .into(),
         )
@@ -123,10 +130,10 @@ fn view_chat_history<'a>(
     let history: Element<'a, Message> = if sessions.is_empty() {
         container(
             column![
-                text("No chats yet").size(TEXT_MD).color(theme().text_muted),
-                text("Start a new chat to begin").size(TEXT_XS).color(theme().text_muted),
+                ui_text("No chats yet").size(text_md()).color(theme().text_muted),
+                ui_text("Start a new chat to begin").size(text_xs()).color(theme().text_muted),
             ]
-            .spacing(SPACE_1)
+            .spacing(space_1())
             .align_x(iced::Alignment::Center),
         )
         .width(Length::Fill)
@@ -156,7 +163,7 @@ fn view_chat_history<'a>(
     content_items.push(new_chat_button.into());
     content_items.push(history);
 
-    let content = column(content_items).spacing(SPACE_2).height(Length::Fill);
+    let content = column(content_items).spacing(space_2()).height(Length::Fill);
 
     container(content)
         .width(Length::Fixed(width))
@@ -165,7 +172,7 @@ fn view_chat_history<'a>(
             top: 14.0,
             right: 2.0,
             bottom: 2.0,
-            left: SPACE_1,
+            left: space_1(),
         })
         .style(sidebar_container_style)
         .into()
@@ -173,19 +180,19 @@ fn view_chat_history<'a>(
 
 fn render_history_row(session: &ChatSession, is_active: bool) -> Element<'_, Message> {
     row![
-        button(text(session.title.as_str()).size(TEXT_MD))
+        button(ui_text(session.title.as_str()).size(text_md()))
             .style(tab_button_style(is_active))
             .on_press(Message::ChatSelectSession(session.id.clone()))
-            .padding(ROW_PADDING)
+            .padding(row_padding())
             .width(Length::Fill),
-        button(text("Rename").size(TEXT_XS).color(theme().text_muted))
+        button(ui_text("Rename").size(text_xs()).color(theme().text_muted))
             .style(tree_button_style)
             .on_press(Message::ChatRenameStart(session.id.clone()))
-            .padding(ROW_ACTION_PADDING),
-        button(text("Delete").size(TEXT_XS).color(Color::from_rgb(0.86, 0.35, 0.35)))
+            .padding(row_action_padding()),
+        button(ui_text("Delete").size(text_xs()).color(Color::from_rgb(0.86, 0.35, 0.35)))
             .style(tree_button_style)
             .on_press(Message::ChatDeleteSession(session.id.clone()))
-            .padding(ROW_ACTION_PADDING),
+            .padding(row_action_padding()),
     ]
     .spacing(2)
     .align_y(iced::Alignment::Center)
@@ -197,25 +204,25 @@ fn render_rename_row<'a>(
     rename_input_id: iced::widget::Id,
 ) -> Element<'a, Message> {
     row![
-        text_input("Chat name", rename_input)
+        ui_text_input("Chat name", rename_input)
             .id(rename_input_id)
             .on_input(Message::ChatRenameInputChanged)
             .on_submit(Message::ChatRenameSubmit)
-            .size(TEXT_MD)
+            .size(text_md())
             .padding(iced::Padding {
-                top: SPACE_1,
+                top: space_1(),
                 right: 6.0,
-                bottom: SPACE_1,
+                bottom: space_1(),
                 left: 6.0,
             })
             .style(rename_input_style)
             .width(Length::Fill),
-        button(text("Cancel").size(TEXT_XS).color(theme().text_muted))
+        button(ui_text("Cancel").size(text_xs()).color(theme().text_muted))
             .style(tree_button_style)
             .on_press(Message::ChatRenameCancel)
-            .padding(ROW_ACTION_PADDING),
+            .padding(row_action_padding()),
     ]
-    .spacing(SPACE_1)
+    .spacing(space_1())
     .align_y(iced::Alignment::Center)
     .into()
 }
@@ -232,18 +239,18 @@ fn view_chat_conversation<'a>(
     width: f32,
 ) -> Element<'a, Message> {
     let header = row![
-        button(text("< Chats").size(TEXT_SM).color(theme().text_muted))
+        button(ui_text("< Chats").size(text_sm()).color(theme().text_muted))
             .style(tree_button_style)
             .on_press(Message::ChatBackToHistory)
             .padding(iced::Padding {
-                top: SPACE_1,
+                top: space_1(),
                 right: 6.0,
-                bottom: SPACE_1,
+                bottom: space_1(),
                 left: 6.0,
             }),
-        text(session.title.as_str()).size(TEXT_MD).color(theme().text_primary),
+        ui_text(session.title.as_str()).size(text_md()).color(theme().text_primary),
     ]
-    .spacing(SPACE_2)
+    .spacing(space_2())
     .align_y(iced::Alignment::Center);
 
     let thread = message_thread(session, sending);
@@ -251,25 +258,25 @@ fn view_chat_conversation<'a>(
     let model_trigger = model_trigger_button(session, model_picker_open);
 
     let input_row = row![
-        text_input("Message", input_value)
+        ui_text_input("Message", input_value)
             .on_input(Message::ChatInputChanged)
             .on_submit(Message::ChatSend)
-            .size(TEXT_MD)
+            .size(text_md())
             .padding(iced::Padding {
                 top: 6.0,
-                right: SPACE_2,
+                right: space_2(),
                 bottom: 6.0,
-                left: SPACE_2,
+                left: space_2(),
             })
             .style(rename_input_style)
             .width(Length::Fill),
         button(
-            text(if sending {
+            ui_text(if sending {
                 "Sending..."
             } else {
                 "Send"
             })
-            .size(TEXT_MD)
+            .size(text_md())
         )
         .style(tree_button_style)
         .on_press_maybe((!sending).then_some(Message::ChatSend))
@@ -310,7 +317,7 @@ fn view_chat_conversation<'a>(
             top: 14.0,
             right: 2.0,
             bottom: 2.0,
-            left: SPACE_1,
+            left: space_1(),
         })
         .style(sidebar_container_style)
         .into()
@@ -323,8 +330,8 @@ fn view_chat_conversation<'a>(
 fn message_thread<'a>(session: &'a ChatSession, sending: bool) -> Element<'a, Message> {
     if session.messages.is_empty() && !sending {
         return container(
-            text("Send a message to start the conversation")
-                .size(TEXT_SM)
+            ui_text("Send a message to start the conversation")
+                .size(text_sm())
                 .color(theme().text_muted),
         )
         .width(Length::Fill)
@@ -338,12 +345,12 @@ fn message_thread<'a>(session: &'a ChatSession, sending: bool) -> Element<'a, Me
         session.messages.iter().map(message_bubble).collect();
     if sending {
         bubbles.push(
-            container(text("Assistant is typing...").size(TEXT_SM).color(theme().text_muted))
+            container(ui_text("Assistant is typing...").size(text_sm()).color(theme().text_muted))
                 .padding(iced::Padding {
                     top: 6.0,
-                    right: SPACE_2,
+                    right: space_2(),
                     bottom: 6.0,
-                    left: SPACE_2,
+                    left: space_2(),
                 })
                 .into(),
         );
@@ -360,9 +367,9 @@ fn message_bubble(message: &ChatMessage) -> Element<'_, Message> {
 
     container(
         column![
-            text(role_label).size(TEXT_XS).color(theme().text_muted),
-            text(message.content.as_str())
-                .size(TEXT_BODY)
+            ui_text(role_label).size(text_xs()).color(theme().text_muted),
+            ui_text(message.content.as_str())
+                .size(text_body())
                 .line_height(1.5)
                 .color(theme().text_primary),
         ]
@@ -371,9 +378,9 @@ fn message_bubble(message: &ChatMessage) -> Element<'_, Message> {
     .width(Length::Fill)
     .padding(iced::Padding {
         top: 6.0,
-        right: SPACE_2,
+        right: space_2(),
         bottom: 6.0,
-        left: SPACE_2,
+        left: space_2(),
     })
     .style(chat_message_bubble_style)
     .into()
@@ -390,21 +397,21 @@ fn model_trigger_button(session: &ChatSession, is_open: bool) -> Element<'_, Mes
 
     button(
         row![
-            text(label).size(TEXT_MD).color(theme().text_primary),
+            ui_text(label).size(text_md()).color(theme().text_primary),
             Space::new().width(Length::Fill),
-            text(if is_open {
+            ui_text(if is_open {
                 "^"
             } else {
                 "v"
             })
-            .size(TEXT_XS)
+            .size(text_xs())
             .color(theme().text_muted),
         ]
         .align_y(iced::Alignment::Center),
     )
     .style(tree_button_style)
     .on_press(Message::ChatToggleModelPicker)
-    .padding(ROW_PADDING)
+    .padding(row_padding())
     .width(Length::Fill)
     .into()
 }
@@ -421,16 +428,16 @@ fn model_picker<'a>(
         .iter()
         .map(|provider| {
             let is_active = provider.name == browse_provider;
-            button(text(provider.badge).size(TEXT_XS))
+            button(ui_text(provider.badge).size(text_xs()))
                 .style(tab_button_style(is_active))
                 .on_press(Message::ChatPickerProviderSelected(
                     provider.name.to_string(),
                 ))
                 .padding(iced::Padding {
-                    top: SPACE_2,
-                    right: SPACE_1,
-                    bottom: SPACE_2,
-                    left: SPACE_1,
+                    top: space_2(),
+                    right: space_1(),
+                    bottom: space_2(),
+                    left: space_1(),
                 })
                 .width(Length::Fixed(32.0))
                 .into()
@@ -443,23 +450,23 @@ fn model_picker<'a>(
 
     let model_list: Element<'a, Message> = match state {
         None => container(
-            text("No API key attached. Add one in Settings → Providers.")
-                .size(TEXT_XS)
+            ui_text("No API key attached. Add one in Settings → Providers.")
+                .size(text_xs())
                 .color(theme().text_muted),
         )
-        .padding(ROW_PADDING)
+        .padding(row_padding())
         .into(),
         Some(ModelFetchState::Loading) => {
-            container(text("Loading models...").size(TEXT_XS).color(theme().text_muted))
-                .padding(ROW_PADDING)
+            container(ui_text("Loading models...").size(text_xs()).color(theme().text_muted))
+                .padding(row_padding())
                 .into()
         },
         Some(ModelFetchState::Error(message)) => container(
-            text(format!("Failed to load models: {message}"))
-                .size(TEXT_XS)
+            ui_text(format!("Failed to load models: {message}"))
+                .size(text_xs())
                 .color(theme().text_muted),
         )
-        .padding(ROW_PADDING)
+        .padding(row_padding())
         .into(),
         Some(ModelFetchState::Loaded(models)) => {
             let matching_models: Vec<&str> = models
@@ -469,21 +476,21 @@ fn model_picker<'a>(
                 .collect();
 
             if matching_models.is_empty() {
-                container(text("No models found").size(TEXT_XS).color(theme().text_muted))
-                    .padding(ROW_PADDING)
+                container(ui_text("No models found").size(text_xs()).color(theme().text_muted))
+                    .padding(row_padding())
                     .into()
             } else {
                 let provider_owned = browse_provider.to_string();
                 let rows: Vec<Element<'a, Message>> = matching_models
                     .into_iter()
                     .map(|model| {
-                        button(text(model).size(TEXT_MD))
+                        button(ui_text(model).size(text_md()))
                             .style(tree_button_style)
                             .on_press(Message::ChatModelPicked(
                                 provider_owned.clone(),
                                 model.to_string(),
                             ))
-                            .padding(ROW_PADDING)
+                            .padding(row_padding())
                             .width(Length::Fill)
                             .into()
                     })
@@ -493,13 +500,13 @@ fn model_picker<'a>(
         },
     };
 
-    let search_box = text_input("Search models...", search)
+    let search_box = ui_text_input("Search models...", search)
         .on_input(Message::ChatModelSearchChanged)
-        .size(TEXT_MD)
+        .size(text_md())
         .padding(iced::Padding {
-            top: SPACE_1,
+            top: space_1(),
             right: 6.0,
-            bottom: SPACE_1,
+            bottom: space_1(),
             left: 6.0,
         })
         .style(rename_input_style)
@@ -507,14 +514,14 @@ fn model_picker<'a>(
 
     let right_column = column![search_box, model_list].spacing(6).width(Length::Fill);
 
-    let picker_body = row![column(provider_column).spacing(2), right_column].spacing(SPACE_2);
+    let picker_body = row![column(provider_column).spacing(2), right_column].spacing(space_2());
 
     container(picker_body)
         .padding(iced::Padding {
-            top: SPACE_2,
-            right: SPACE_2,
-            bottom: SPACE_2,
-            left: SPACE_2,
+            top: space_2(),
+            right: space_2(),
+            bottom: space_2(),
+            left: space_2(),
         })
         .width(Length::Fill)
         .style(context_menu_panel_style)

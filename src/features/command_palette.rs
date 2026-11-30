@@ -20,6 +20,9 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Render Markdown",
     "Go to Definition",
     "Reload Config",
+    "Manage Plugins",
+    "Generate Config Types",
+    "Developer: Inspect token under cursor",
 ];
 
 #[derive(Clone, Debug)]
@@ -104,6 +107,20 @@ impl CommandPalette {
             Command {
                 name: "Reload Config".to_string(),
                 description: "Rerun init.lua and reapply your theme".to_string(),
+            },
+            Command {
+                name: "Manage Plugins".to_string(),
+                description: "Enable, disable and approve plugins".to_string(),
+            },
+            Command {
+                name: "Generate Config Types".to_string(),
+                description: "Write pinel.d.lua so your editor can autocomplete init.lua"
+                    .to_string(),
+            },
+            Command {
+                name: "Developer: Inspect token under cursor".to_string(),
+                description: "Show the syntax scopes, theme token and colour at the cursor"
+                    .to_string(),
             },
             Command {
                 name: "Go to Definition".to_string(),

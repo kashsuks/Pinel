@@ -700,6 +700,20 @@ impl CodeEditor {
         self.overlay_cache.clear();
     }
 
+    /// Sets host-supplied syntax colours independently of the canvas style.
+    /// Pass `None` to restore the widget's default syntect theme. Clears both
+    /// parsed highlight state and rendered text so existing lines recolour.
+    pub fn set_syntax_theme(&mut self, theme: Option<syntect::highlighting::Theme>) {
+        self.syntax_theme = theme;
+        *self.highlight_cache.borrow_mut() = None;
+        self.content_cache.clear();
+    }
+
+    /// The host-supplied syntax theme, or `None` when using widget defaults.
+    pub fn syntax_theme(&self) -> Option<&syntect::highlighting::Theme> {
+        self.syntax_theme.as_ref()
+    }
+
     /// Sets the language for UI translations.
     ///
     /// This changes the language used for all UI text elements in the editor,

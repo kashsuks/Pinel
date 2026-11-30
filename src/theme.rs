@@ -52,14 +52,20 @@ pub const CODE_FONT_SIZE: f32 = 16.0;
 /// this ratio to [`CODE_FONT_SIZE`].
 pub const CODE_LINE_HEIGHT: f32 = 24.0;
 
-/// Applies a font size and the default line-height ratio to `editor`.
+/// Applies a font size and line-height multiple to `editor`.
 ///
 /// The font size is set first: it recomputes the character width, and with
 /// auto-adjust off it leaves the line height alone, so the fixed line height
 /// set afterwards is the one that sticks.
-pub fn apply_code_metrics(editor: &mut CodeEditor, font_size: f32) {
+pub fn apply_code_metrics(editor: &mut CodeEditor, font_size: f32, line_height: f32) {
     editor.set_font_size(font_size, false);
-    editor.set_line_height(font_size * CODE_LINE_HEIGHT / CODE_FONT_SIZE);
+    editor.set_line_height(font_size * line_height);
+}
+
+/// Applies canvas and syntax colours together to a new or existing editor.
+pub fn apply_editor_theme(editor: &mut CodeEditor, colors: &ThemeColors) {
+    editor.set_theme(colors.editor_style);
+    editor.set_syntax_theme(Some(colors.syntax_theme.clone()));
 }
 
 // Spacing Scale (used for padding and spacing between widgets)
@@ -77,6 +83,93 @@ pub const SPACE_4: f32 = 16.0;
 pub const RADIUS_SM: f32 = 6.0;
 /// Large corner radius for cards, popups and tabs.
 pub const RADIUS_LG: f32 = 10.0;
+
+/// Presentation settings shared by UI view functions.
+#[derive(Debug, Clone, Copy)]
+pub struct Appearance {
+    /// Font used for UI labels and inputs.
+    pub ui_font: iced::Font,
+    /// Independent UI text scale.
+    pub text_scale: f32,
+    /// Padding and gap scale.
+    pub spacing_scale: f32,
+    /// Corner radius scale.
+    pub radius_scale: f32,
+    /// Use generic file and folder icons.
+    pub minimal_icons: bool,
+}
+
+impl Appearance {
+    /// Resolves preferences into render settings.
+    pub fn from_preferences(prefs: &crate::config::preferences::EditorPreferences) -> Self {
+        Self {
+            ui_font: iced::Font {
+                family: font_family(&prefs.ui_font_family),
+                weight: iced::font::Weight::Medium,
+                ..iced::Font::DEFAULT
+            },
+            text_scale: prefs.ui_text_scale,
+            spacing_scale: prefs.spacing_scale,
+            radius_scale: prefs.radius_scale,
+            minimal_icons: prefs.icon_theme == "minimal",
+        }
+    }
+}
+
+static APPEARANCE: Lazy<RwLock<Appearance>> = Lazy::new(|| {
+    RwLock::new(Appearance::from_preferences(
+        &crate::config::preferences::EditorPreferences::default(),
+    ))
+});
+
+/// Applies appearance preferences to subsequent UI renders.
+pub fn set_appearance(prefs: &crate::config::preferences::EditorPreferences) {
+    *APPEARANCE.write().unwrap_or_else(|e| e.into_inner()) = Appearance::from_preferences(prefs);
+}
+
+/// Current UI presentation settings.
+pub fn appearance() -> Appearance {
+    *APPEARANCE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Resolves generic or installed font family names for iced.
+/// Named families are interned once because iced requires static family names.
+/// Missing installed fonts use the renderer's normal fallback.
+pub fn font_family(name: &str) -> iced::font::Family {
+    use iced::font::Family;
+    match name {
+        "monospace" => Family::Monospace,
+        "serif" => Family::Serif,
+        "sans-serif" | "system" => Family::SansSerif,
+        _ => {
+            static NAMES: Lazy<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> =
+                Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+            if names.len() >= 128 && !names.contains_key(name) {
+                return Family::SansSerif;
+            }
+            let interned = *names
+                .entry(name.to_string())
+                .or_insert_with(|| Box::leak(name.to_string().into_boxed_str()));
+            Family::Name(interned)
+        },
+    }
+}
+
+/// Text input using the configured UI font and text size.
+pub fn ui_text_input<'a, Message: Clone>(
+    placeholder: &str,
+    value: &str,
+) -> iced::widget::TextInput<'a, Message> {
+    iced::widget::text_input(placeholder, value)
+        .font(appearance().ui_font)
+        .size(text_md())
+}
+
+/// UI text using the configured font and default text size.
+pub fn ui_text<'a>(content: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    iced::widget::text(content).font(appearance().ui_font).size(text_md())
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // ThemeColors – the struct the rest of the app consumes
@@ -907,106 +1000,201 @@ pub fn builtin_theme(name: &str) -> ThemeColors {
         .unwrap_or_else(|| ThemeColors::from_palette(name, &Palette::default()))
 }
 
-/// The scope rules for `c`. `fg` colours bold and italic markup.
-fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
-    let none = FontStyle::empty();
-    let italic = FontStyle::ITALIC;
-    let bold = FontStyle::BOLD;
+/// One syntax highlighting rule: the TextMate scopes it matches, the
+/// `syntax.*` token that colours them, and the font style.
+#[derive(Debug, Clone, Copy)]
+pub struct ScopeRule {
+    /// Scope selector, e.g. `"string, string.quoted"`.
+    pub selector: &'static str,
+    /// Token whose colour is used, e.g. `"syntax.string"`.
+    pub token: &'static str,
+    /// Bold / italic.
+    pub style: FontStyle,
+}
 
-    vec![
-        scope_item(
-            "comment, comment.line, comment.block, punctuation.definition.comment",
-            c.comment,
-            italic,
-        ),
-        scope_item(
+/// Every syntax highlighting rule, in the order syntect sees them.
+pub const SCOPE_RULES: &[ScopeRule] = &[
+    ScopeRule {
+        selector: "comment, comment.line, comment.block, punctuation.definition.comment",
+        token: "syntax.comment",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector:
             "keyword, keyword.control, keyword.operator.logical, storage.type, storage.modifier",
-            c.keyword,
-            none,
-        ),
-        scope_item(
-            "entity.name.function, support.function, meta.function-call",
-            c.function,
-            none,
-        ),
-        scope_item(
-            "entity.name.type, entity.name.class, support.type, support.class",
-            c.type_name,
-            none,
-        ),
-        scope_item(
-            "string, string.quoted, punctuation.definition.string",
-            c.string,
-            none,
-        ),
-        scope_item(
-            "constant.numeric, constant.numeric.integer, constant.numeric.float",
-            c.number,
-            none,
-        ),
-        scope_item(
-            "constant.language, constant.language.boolean",
-            c.constant,
-            italic,
-        ),
-        scope_item("constant.other, variable.other.constant", c.constant, none),
-        scope_item(
-            "variable, variable.other, variable.parameter",
-            c.variable,
-            none,
-        ),
-        scope_item(
-            "variable.other.property, variable.other.member, support.variable.property",
-            c.property,
-            none,
-        ),
-        scope_item(
-            "keyword.operator, keyword.operator.assignment, punctuation.accessor",
-            c.operator,
-            none,
-        ),
-        scope_item(
-            "punctuation, punctuation.section, punctuation.separator, meta.brace",
-            c.punctuation,
-            none,
-        ),
-        scope_item(
-            "entity.name.tag, punctuation.definition.tag",
-            c.keyword,
-            none,
-        ),
-        scope_item("entity.other.attribute-name", c.type_name, italic),
-        scope_item(
-            "entity.name.namespace, entity.name.module",
-            c.property,
-            none,
-        ),
-        scope_item(
-            "entity.name.macro, support.function.macro",
-            c.function,
-            bold,
-        ),
-        scope_item(
-            "storage.modifier.lifetime, entity.name.lifetime",
-            c.operator,
-            italic,
-        ),
-        scope_item("constant.character.escape", c.constant, none),
-        scope_item("string.regexp", c.constant, none),
-        scope_item(
-            "meta.decorator, meta.annotation, punctuation.decorator",
-            c.constant,
-            italic,
-        ),
-        scope_item("markup.heading, entity.name.section", c.function, bold),
-        scope_item("markup.bold", fg, bold),
-        scope_item("markup.italic", fg, italic),
-        scope_item("markup.underline.link, string.other.link", c.property, none),
-        scope_item("markup.inserted", c.string, none),
-        scope_item("markup.deleted", c.operator, none),
-        scope_item("markup.changed", c.type_name, none),
-        scope_item("invalid, invalid.illegal", c.operator, none),
-    ]
+        token: "syntax.keyword",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.function, support.function, meta.function-call",
+        token: "syntax.function",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.type, entity.name.class, support.type, support.class",
+        token: "syntax.type",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "string, string.quoted, punctuation.definition.string",
+        token: "syntax.string",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "constant.numeric, constant.numeric.integer, constant.numeric.float",
+        token: "syntax.number",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "constant.language, constant.language.boolean",
+        token: "syntax.constant",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "constant.other, variable.other.constant",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "variable, variable.other, variable.parameter",
+        token: "syntax.variable",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "variable.other.property, variable.other.member, support.variable.property",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "keyword.operator, keyword.operator.assignment, punctuation.accessor",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "punctuation, punctuation.section, punctuation.separator, meta.brace",
+        token: "syntax.punctuation",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.tag, punctuation.definition.tag",
+        token: "syntax.keyword",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.other.attribute-name",
+        token: "syntax.type",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "entity.name.namespace, entity.name.module",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "entity.name.macro, support.function.macro",
+        token: "syntax.function",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "storage.modifier.lifetime, entity.name.lifetime",
+        token: "syntax.operator",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "constant.character.escape",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "string.regexp",
+        token: "syntax.constant",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "meta.decorator, meta.annotation, punctuation.decorator",
+        token: "syntax.constant",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "markup.heading, entity.name.section",
+        token: "syntax.function",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "markup.bold",
+        token: "syntax.foreground",
+        style: FontStyle::BOLD,
+    },
+    ScopeRule {
+        selector: "markup.italic",
+        token: "syntax.foreground",
+        style: FontStyle::ITALIC,
+    },
+    ScopeRule {
+        selector: "markup.underline.link, string.other.link",
+        token: "syntax.property",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.inserted",
+        token: "syntax.string",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.deleted",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "markup.changed",
+        token: "syntax.type",
+        style: FontStyle::empty(),
+    },
+    ScopeRule {
+        selector: "invalid, invalid.illegal",
+        token: "syntax.operator",
+        style: FontStyle::empty(),
+    },
+];
+
+impl SyntaxColors {
+    /// The colour of `syntax.*` token `name`.
+    pub fn by_token(&self, name: &str) -> Option<Color> {
+        Some(match name {
+            "syntax.comment" => self.comment,
+            "syntax.keyword" => self.keyword,
+            "syntax.function" => self.function,
+            "syntax.type" => self.type_name,
+            "syntax.string" => self.string,
+            "syntax.number" => self.number,
+            "syntax.constant" => self.constant,
+            "syntax.variable" => self.variable,
+            "syntax.property" => self.property,
+            "syntax.operator" => self.operator,
+            "syntax.punctuation" => self.punctuation,
+            "syntax.foreground" => self.foreground,
+            "syntax.background" => self.background,
+            "syntax.caret" => self.caret,
+            "syntax.line_highlight" => self.line_highlight,
+            _ => return None,
+        })
+    }
+}
+
+/// The scope rules for `c`, from [`SCOPE_RULES`]. `fg` colours bold and
+/// italic markup.
+fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
+    SCOPE_RULES
+        .iter()
+        .map(|rule| {
+            let color = if rule.token == "syntax.foreground" {
+                fg
+            } else {
+                c.by_token(rule.token).unwrap_or(fg)
+            };
+            scope_item(rule.selector, color, rule.style)
+        })
+        .collect()
 }
 
 fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
@@ -1031,6 +1219,71 @@ fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
         },
         scopes,
     }
+}
+
+/// Configured value of [`TEXT_BODY`].
+pub fn text_body() -> f32 {
+    TEXT_BODY * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_XS`].
+pub fn text_xs() -> f32 {
+    TEXT_XS * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_SM`].
+pub fn text_sm() -> f32 {
+    TEXT_SM * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_MD`].
+pub fn text_md() -> f32 {
+    TEXT_MD * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_LG`].
+pub fn text_lg() -> f32 {
+    TEXT_LG * appearance().text_scale
+}
+
+/// Configured value of [`SPACE_1`].
+pub fn space_1() -> f32 {
+    SPACE_1 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_2`].
+pub fn space_2() -> f32 {
+    SPACE_2 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_3`].
+pub fn space_3() -> f32 {
+    SPACE_3 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_4`].
+pub fn space_4() -> f32 {
+    SPACE_4 * appearance().spacing_scale
+}
+
+/// Configured value of [`RADIUS_SM`].
+pub fn radius_sm() -> f32 {
+    RADIUS_SM * appearance().radius_scale
+}
+
+/// Configured value of [`RADIUS_LG`].
+pub fn radius_lg() -> f32 {
+    RADIUS_LG * appearance().radius_scale
+}
+
+/// Configured value of [`BORDER_RADIUS`].
+pub fn border_radius() -> f32 {
+    BORDER_RADIUS * appearance().radius_scale
+}
+
+/// Configured value of [`BORDER_RADIUS_TAB`].
+pub fn border_radius_tab() -> f32 {
+    BORDER_RADIUS_TAB * appearance().radius_scale
 }
 
 #[cfg(test)]
@@ -1064,6 +1317,37 @@ mod tests {
 
     use super::*;
     use iced::theme::{Base, Mode};
+
+    #[test]
+    fn test_appearance_resolves_preferences_and_font_families() {
+        let prefs = crate::config::preferences::EditorPreferences {
+            ui_font_family: "serif".into(),
+            code_font_family: "monospace".into(),
+            ui_text_scale: 1.25,
+            spacing_scale: 0.75,
+            radius_scale: 0.0,
+            icon_theme: "minimal".into(),
+            ..Default::default()
+        };
+        let appearance = Appearance::from_preferences(&prefs);
+        assert_eq!(appearance.ui_font.family, iced::font::Family::Serif);
+        assert_eq!(prefs.code_font().family, iced::font::Family::Monospace);
+        assert_eq!(appearance.text_scale, 1.25);
+        assert_eq!(appearance.spacing_scale, 0.75);
+        assert_eq!(appearance.radius_scale, 0.0);
+        assert!(appearance.minimal_icons);
+        assert_eq!(font_family("Fira Code"), font_family("Fira Code"));
+    }
+
+    #[test]
+    fn test_apply_code_metrics_supports_custom_line_height() {
+        let mut editor = CodeEditor::new("one\ntwo", "txt");
+        for (size, multiple) in [(12.0, 1.0), (24.0, 2.5), (16.0, 1.5)] {
+            apply_code_metrics(&mut editor, size, multiple);
+            assert_eq!(editor.font_size(), size);
+            assert_eq!(editor.line_height(), size * multiple);
+        }
+    }
 
     #[test]
     fn test_iced_theme_dark_palette_is_dark() {
@@ -1427,7 +1711,7 @@ mod tests {
     fn test_apply_code_metrics_resizes_existing_editor() {
         let mut editor = CodeEditor::new("let value = 42;", "rs");
         for size in [24.0, 12.0, 18.0] {
-            apply_code_metrics(&mut editor, size);
+            apply_code_metrics(&mut editor, size, CODE_LINE_HEIGHT / CODE_FONT_SIZE);
             assert_eq!(editor.font_size(), size);
             assert_eq!(editor.line_height(), size * 1.5);
             assert!(editor.char_width().is_finite() && editor.char_width() > 0.0);
@@ -1438,7 +1722,11 @@ mod tests {
     fn test_apply_code_metrics_sets_font_and_line_height() -> Result<(), Box<dyn std::error::Error>>
     {
         let mut editor = CodeEditor::new("fn main() {}", "rs");
-        apply_code_metrics(&mut editor, CODE_FONT_SIZE);
+        apply_code_metrics(
+            &mut editor,
+            CODE_FONT_SIZE,
+            CODE_LINE_HEIGHT / CODE_FONT_SIZE,
+        );
 
         assert!((editor.font_size() - CODE_FONT_SIZE).abs() < f32::EPSILON);
         assert!((editor.line_height() - CODE_LINE_HEIGHT).abs() < f32::EPSILON);

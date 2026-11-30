@@ -126,6 +126,8 @@ pub enum Message {
     SettingsNavigate(String),
     /// Set additional UI zoom, preserving the OS display scale.
     SettingsUiScaleChanged(f32),
+    /// Updates a validated appearance preference from Settings.
+    SettingsAppearanceChanged(&'static str, crate::config::preferences::OptionValue),
     /// Set the source text size in all open editors.
     SettingsEditorFontSizeChanged(f32),
     /// Set the embedded terminal size without restarting its shell.
@@ -196,6 +198,11 @@ pub enum Message {
     ThemeFilesTick,
     /// A chord bound with `pinel.keymap.set` was pressed; run binding `index`.
     RunKeymapBinding(usize),
+    /// A status bar item added with `pinel.ui.status_item` was clicked:
+    /// (script host index, item id).
+    StatusItemClicked(usize, u64),
+    /// Enable or disable the plugin with this id (Settings › Plugins).
+    SettingsTogglePlugin(String),
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,
