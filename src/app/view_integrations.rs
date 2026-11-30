@@ -75,6 +75,97 @@ impl App {
         .into()
     }
 
+    /// Settings › Plugins: what's in `~/.config/pinel/plugins`, what each
+    /// plugin may do, and whether it's on.
+    pub(super) fn view_settings_plugins(&self) -> Element<'_, Message> {
+        use crate::config::plugins::PluginStatus;
+        use iced::widget::Space;
+
+        let heading = text("Plugins").size(18).color(theme().text_primary);
+        let desc = text(format!(
+            "Plugins live in {}/<name>/ with a plugin.toml and init.lua. They run sandboxed and only get the permissions you allow.",
+            crate::config::plugins::plugins_dir().display()
+        ))
+        .size(TEXT_SM)
+        .color(theme().text_muted);
+
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        if self.plugin_listing.is_empty() {
+            rows.push(text("No plugins found.").size(TEXT_MD).color(theme().text_muted).into());
+        }
+        for (info, status) in &self.plugin_listing {
+            let title = if info.version.is_empty() {
+                info.name.clone()
+            } else {
+                format!("{}  {}", info.name, info.version)
+            };
+            let permissions = if info.permissions.is_empty() {
+                "No extra permissions".to_string()
+            } else {
+                let parts: Vec<&str> = info.permissions.iter().map(|p| p.describe()).collect();
+                format!("May {}", parts.join("; "))
+            };
+            let (status_text, status_color) = match status {
+                PluginStatus::Enabled => ("On".to_string(), theme().success),
+                PluginStatus::Disabled => ("Off".to_string(), theme().text_muted),
+                PluginStatus::NeedsApproval(missing) => {
+                    let names: Vec<&str> = missing.iter().map(|p| p.describe()).collect();
+                    (
+                        format!("Off until you allow: {}", names.join("; ")),
+                        theme().warning,
+                    )
+                },
+                PluginStatus::Incompatible(why) | PluginStatus::Broken(why) => {
+                    (why.clone(), theme().error)
+                },
+            };
+
+            let mut details =
+                column![text(title).size(TEXT_MD).color(theme().text_primary)].spacing(2);
+            if !info.description.is_empty() {
+                details = details
+                    .push(text(info.description.clone()).size(TEXT_XS).color(theme().text_muted));
+            }
+            details = details
+                .push(text(permissions).size(TEXT_XS).color(theme().text_muted))
+                .push(text(status_text).size(TEXT_XS).color(status_color));
+
+            let action: Element<'_, Message> = match status {
+                PluginStatus::Incompatible(_) | PluginStatus::Broken(_) => Space::new().into(),
+                _ => {
+                    let label = match status {
+                        PluginStatus::Enabled => "Disable",
+                        _ if info.permissions.is_empty() => "Enable",
+                        _ => "Enable and allow",
+                    };
+                    button(text(label).size(TEXT_MD).color(theme().text_primary))
+                        .on_press(Message::SettingsTogglePlugin(info.id.clone()))
+                        .style(|_theme, _status| button::Style {
+                            background: Some(Background::Color(theme().bg_secondary)),
+                            border: iced::Border {
+                                color: theme().border_subtle,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            text_color: theme().text_primary,
+                            ..Default::default()
+                        })
+                        .padding([6.0, 12.0])
+                        .into()
+                },
+            };
+
+            rows.push(
+                row![details.width(Length::Fill), action]
+                    .spacing(SPACE_4)
+                    .align_y(iced::Alignment::Center)
+                    .into(),
+            );
+        }
+
+        column![heading, desc, column(rows).spacing(SPACE_4)].spacing(SPACE_3).into()
+    }
+
     pub(super) fn view_settings_wakatime(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 

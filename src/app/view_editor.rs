@@ -900,17 +900,20 @@ impl App {
             }
         }
 
-        // Items init.lua added with pinel.ui.status_item.
-        let script_items = self
-            .script_runtime
-            .as_ref()
-            .map(crate::scripting::ScriptRuntime::status_items)
-            .unwrap_or_default();
-        for item in script_items {
+        // Items init.lua and plugins added with pinel.ui.status_item.
+        let script_items: Vec<(usize, crate::scripting::StatusItemView)> = self
+            .script_hosts
+            .iter()
+            .enumerate()
+            .flat_map(|(host, h)| {
+                h.runtime.status_items().into_iter().map(move |item| (host, item))
+            })
+            .collect();
+        for (host, item) in script_items {
             let text = truncate_subject(&item.text, STATUS_SCRIPT_ITEM_MAX_CHARS);
             let element: Element<'_, Message> = if item.clickable {
                 button(status_text(text, item_color))
-                    .on_press(Message::StatusItemClicked(item.id))
+                    .on_press(Message::StatusItemClicked(host, item.id))
                     .padding(0)
                     .style(|_theme, status| button::Style {
                         background: None,

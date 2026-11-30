@@ -88,6 +88,12 @@ impl App {
             "Reload Config" => {
                 return self.reload_config();
             },
+            "Manage Plugins" => {
+                self.settings_open = true;
+                self.settings_section = "plugins".to_string();
+                self.theme_dropdown_open = false;
+                self.refresh_plugin_listing();
+            },
             "Go to Definition" => {
                 return iced::Task::perform(async {}, |_| Message::GoToDefinition);
             },

@@ -196,8 +196,11 @@ pub enum Message {
     ThemeFilesTick,
     /// A chord bound with `pinel.keymap.set` was pressed; run binding `index`.
     RunKeymapBinding(usize),
-    /// A status bar item added with `pinel.ui.status_item` was clicked.
-    StatusItemClicked(u64),
+    /// A status bar item added with `pinel.ui.status_item` was clicked:
+    /// (script host index, item id).
+    StatusItemClicked(usize, u64),
+    /// Enable or disable the plugin with this id (Settings › Plugins).
+    SettingsTogglePlugin(String),
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,

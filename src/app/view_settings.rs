@@ -45,6 +45,7 @@ impl App {
             ("preferences", "Preferences"),
             ("providers", "Providers"),
             ("wakatime", "WakaTime"),
+            ("plugins", "Plugins"),
         ];
         #[cfg(feature = "unstable-comet")]
         sections.push(("developer", "Developer"));
@@ -54,6 +55,7 @@ impl App {
             ("preferences", "Preferences"),
             ("providers", "Providers"),
             ("wakatime", "WakaTime"),
+            ("plugins", "Plugins"),
         ];
 
         let nav_items: Vec<Element<'_, Message>> = sections
@@ -153,6 +155,7 @@ impl App {
             "preferences" => self.view_settings_preferences(),
             "providers" => self.view_settings_providers(),
             "wakatime" => self.view_settings_wakatime(),
+            "plugins" => self.view_settings_plugins(),
             #[cfg(feature = "unstable-comet")]
             "developer" => self.view_settings_developer(),
             _ => self.view_settings_general(),

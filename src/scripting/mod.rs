@@ -90,8 +90,6 @@ pub fn reset_instruction_budget(lua: &Lua) {
 
 /// Something a plugin may be allowed to do beyond the `pinel` API. Plugins
 /// list what they need in `plugin.toml`, and the user approves it.
-// Used by plugin loading (#209), which is stacked on this change.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Permission {
     /// Read and write files: `pinel.fs`.
@@ -102,8 +100,6 @@ pub enum Permission {
     Network,
 }
 
-// Used by plugin loading (#209), which is stacked on this change.
-#[allow(dead_code)]
 impl Permission {
     /// Every permission.
     pub const ALL: [Permission; 3] = [Permission::Fs, Permission::Shell, Permission::Network];
@@ -132,15 +128,11 @@ impl Permission {
     }
 }
 
-// Used by plugin loading (#209), which is stacked on this change.
-#[allow(dead_code)]
 /// How long `pinel.shell.run` waits for a program before stopping it.
 const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Installs `pinel.fs` (with [`Permission::Fs`]) and `pinel.shell` (with
 /// [`Permission::Shell`]). Without them those tables don't exist at all.
-// Used by plugin loading (#209), which is stacked on this change.
-#[allow(dead_code)]
 fn install_permissions(lua: &Lua, permissions: &[Permission]) -> LuaResult<()> {
     let pinel: mlua::Table = lua.globals().get("pinel")?;
 
@@ -209,8 +201,6 @@ fn install_permissions(lua: &Lua, permissions: &[Permission]) -> LuaResult<()> {
 
 /// Runs `program` with `args` (no shell, so nothing in them is
 /// interpreted), stopping it after `timeout`.
-// Used by plugin loading (#209), which is stacked on this change.
-#[allow(dead_code)]
 fn run_with_timeout(
     program: &str,
     args: &[String],
@@ -507,8 +497,6 @@ impl ScriptRuntime {
     /// [`restricted_lua`] engine (no `os`, `io`, `require` or `load`; memory
     /// and per-call instruction limits), plus only the APIs `permissions`
     /// grant.
-    // Used by plugin loading (#209), which is stacked on this change.
-    #[allow(dead_code)]
     pub fn sandboxed(permissions: &[Permission]) -> Result<Self, String> {
         let lua = restricted_lua().map_err(|e| lua_error_message(&e))?;
         let runtime = Self::with_lua(lua)?;
@@ -1326,7 +1314,33 @@ pub fn load_startup_script(
 /// gives a runtime with no commands and no error, so later API calls (and a
 /// reload after the file is created) still have somewhere to run.
 fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) -> StartupScriptLoad {
-    let runtime = match ScriptRuntime::new() {
+    load_into(ScriptRuntime::new(), path, "init.lua", options)
+}
+
+/// Loads an enabled plugin's `init.lua` from `dir` into its own sandboxed
+/// runtime with `permissions`. Errors name it `<id>/init.lua`.
+pub fn load_plugin(
+    dir: &std::path::Path,
+    id: &str,
+    permissions: &[Permission],
+    prefs: &crate::config::preferences::EditorPreferences,
+) -> StartupScriptLoad {
+    load_into(
+        ScriptRuntime::sandboxed(permissions),
+        dir.join("init.lua"),
+        &format!("{id}/init.lua"),
+        prefs.option_snapshot(),
+    )
+}
+
+/// Reads `path` and runs it as `chunk_name` in `runtime`.
+fn load_into(
+    runtime: Result<ScriptRuntime, String>,
+    path: PathBuf,
+    chunk_name: &str,
+    options: Vec<(&'static str, OptionValue)>,
+) -> StartupScriptLoad {
+    let runtime = match runtime {
         Ok(runtime) => {
             runtime.set_options(options);
             runtime
@@ -1336,7 +1350,7 @@ fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) ->
                 path,
                 source: None,
                 commands: Vec::new(),
-                error: Some(format!("init.lua: couldn't start Lua: {err}")),
+                error: Some(format!("{chunk_name}: couldn't start Lua: {err}")),
                 runtime: None,
             };
         },
@@ -1359,13 +1373,13 @@ fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) ->
                 path,
                 source: None,
                 commands: Vec::new(),
-                error: Some(format!("init.lua: {err}")),
+                error: Some(format!("{chunk_name}: {err}")),
                 runtime: Some(runtime),
             };
         },
     };
 
-    let error = runtime.run(&source, "init.lua").err();
+    let error = runtime.run(&source, chunk_name).err();
     StartupScriptLoad {
         path,
         commands: runtime.take_commands(),
@@ -1556,6 +1570,21 @@ mod tests {
             selection: "main".into(),
         }));
         Ok(runtime)
+    }
+
+    #[test]
+    fn test_load_plugin_runs_sandboxed_with_plugin_chunk_name(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("init.lua"),
+            "pinel.ui.show_sidebar(false)\nassert(os == nil)\nerror('boom')\n",
+        )?;
+        let prefs = crate::config::preferences::EditorPreferences::default();
+        let load = load_plugin(dir.path(), "word-count", &[], &prefs);
+        assert_eq!(load.commands.len(), 1);
+        assert_eq!(load.error.as_deref(), Some("word-count/init.lua:3: boom"));
+        Ok(())
     }
 
     #[test]
