@@ -2691,6 +2691,7 @@ impl App {
             },
             Message::CommandPaletteSelect(command_name) => {
                 self.close_command_palette();
+                self.reset_script_run_budget();
                 self.execute_palette_command(&command_name)
             },
             Message::CommandPaletteNavigate(delta) => {
