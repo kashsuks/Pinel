@@ -128,6 +128,278 @@ impl EditorPreferences {
     }
 }
 
+/// The type and allowed range of a scriptable option.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    /// `true` or `false`.
+    Bool,
+    /// Any number in `min..=max`.
+    Number { min: f64, max: f64 },
+    /// A whole number in `min..=max`.
+    Integer { min: f64, max: f64 },
+    /// Text, such as a theme name.
+    Text,
+}
+
+/// An option `init.lua` can read and set through `pinel.opt`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OptionSpec {
+    /// Name in `pinel.opt`, e.g. `font_size`.
+    pub name: &'static str,
+    /// Type and range.
+    pub kind: OptionKind,
+    /// What it changes.
+    pub description: &'static str,
+}
+
+/// A value of a scriptable option.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+/// Every option `pinel.opt` exposes.
+pub const OPTIONS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "font_size",
+        kind: OptionKind::Number {
+            min: 12.0,
+            max: 24.0,
+        },
+        description: "Editor font size in px",
+    },
+    OptionSpec {
+        name: "terminal_font_size",
+        kind: OptionKind::Number {
+            min: 12.0,
+            max: 24.0,
+        },
+        description: "Terminal font size in px",
+    },
+    OptionSpec {
+        name: "medium_code_font",
+        kind: OptionKind::Bool,
+        description: "Use the medium weight of the code font",
+    },
+    OptionSpec {
+        name: "ui_scale",
+        kind: OptionKind::Number { min: 0.8, max: 1.5 },
+        description: "Zoom for the whole interface",
+    },
+    OptionSpec {
+        name: "tab_size",
+        kind: OptionKind::Integer {
+            min: 1.0,
+            max: 16.0,
+        },
+        description: "Spaces per indent level",
+    },
+    OptionSpec {
+        name: "use_spaces",
+        kind: OptionKind::Bool,
+        description: "Indent with spaces instead of tabs",
+    },
+    OptionSpec {
+        name: "auto_indent",
+        kind: OptionKind::Bool,
+        description: "Keep the indent of the previous line on Enter",
+    },
+    OptionSpec {
+        name: "show_whitespace",
+        kind: OptionKind::Bool,
+        description: "Show spaces as · and tabs as →",
+    },
+    OptionSpec {
+        name: "show_breadcrumbs",
+        kind: OptionKind::Bool,
+        description: "Show the project › file › symbol row",
+    },
+    OptionSpec {
+        name: "line_number_width",
+        kind: OptionKind::Number {
+            min: 20.0,
+            max: 120.0,
+        },
+        description: "Width of the line number gutter in px",
+    },
+    OptionSpec {
+        name: "vim_mode",
+        kind: OptionKind::Bool,
+        description: "Vim keybindings in the editor",
+    },
+    OptionSpec {
+        name: "autosave",
+        kind: OptionKind::Bool,
+        description: "Save files automatically after edits",
+    },
+    OptionSpec {
+        name: "autosave_interval_ms",
+        kind: OptionKind::Integer {
+            min: 30.0,
+            max: 1000.0,
+        },
+        description: "Delay before an autosave, in milliseconds",
+    },
+    OptionSpec {
+        name: "restore_session",
+        kind: OptionKind::Bool,
+        description: "Reopen the last folder and tabs on start",
+    },
+    OptionSpec {
+        name: "discord_rpc",
+        kind: OptionKind::Bool,
+        description: "Show what you're editing on Discord",
+    },
+    OptionSpec {
+        name: "tab_drag_floating",
+        kind: OptionKind::Bool,
+        description: "Drag tabs as a floating ghost",
+    },
+    OptionSpec {
+        name: "theme",
+        kind: OptionKind::Text,
+        description: "Theme name (built-in, user theme or \"Custom (theme.lua)\")",
+    },
+    OptionSpec {
+        name: "follow_system_appearance",
+        kind: OptionKind::Bool,
+        description: "Switch between light_theme and dark_theme with the system",
+    },
+    OptionSpec {
+        name: "light_theme",
+        kind: OptionKind::Text,
+        description: "Theme for light mode when following the system",
+    },
+    OptionSpec {
+        name: "dark_theme",
+        kind: OptionKind::Text,
+        description: "Theme for dark mode when following the system",
+    },
+];
+
+impl OptionSpec {
+    /// Checks `value` has this option's type and range.
+    pub fn check(&self, value: &OptionValue) -> Result<(), String> {
+        let name = self.name;
+        match (self.kind, value) {
+            (OptionKind::Bool, OptionValue::Bool(_)) | (OptionKind::Text, OptionValue::Text(_)) => {
+                Ok(())
+            },
+            (OptionKind::Number { min, max }, OptionValue::Number(n)) => {
+                if n.is_finite() && (min..=max).contains(n) {
+                    Ok(())
+                } else {
+                    Err(format!("{name} must be between {min} and {max}, got {n}"))
+                }
+            },
+            (OptionKind::Integer { min, max }, OptionValue::Number(n)) => {
+                if n.fract() == 0.0 && (min..=max).contains(n) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{name} must be a whole number from {min} to {max}, got {n}"
+                    ))
+                }
+            },
+            (kind, value) => Err(format!("{name} must be {}, got {value:?}", kind.describe())),
+        }
+    }
+}
+
+impl OptionKind {
+    fn describe(&self) -> &'static str {
+        match self {
+            OptionKind::Bool => "true or false",
+            OptionKind::Number { .. } => "a number",
+            OptionKind::Integer { .. } => "a whole number",
+            OptionKind::Text => "text",
+        }
+    }
+}
+
+/// The spec for option `name`.
+pub fn option_spec(name: &str) -> Option<&'static OptionSpec> {
+    OPTIONS.iter().find(|o| o.name == name)
+}
+
+impl EditorPreferences {
+    /// The current value of option `name` (see [`OPTIONS`]).
+    pub fn get_option(&self, name: &str) -> Option<OptionValue> {
+        use OptionValue::{Bool, Number, Text};
+        Some(match name {
+            "font_size" => Number(f64::from(self.editor_font_size)),
+            "terminal_font_size" => Number(f64::from(self.terminal_font_size)),
+            "medium_code_font" => Bool(self.medium_code_font),
+            "ui_scale" => Number(f64::from(self.ui_scale)),
+            "tab_size" => Number(self.tab_size as f64),
+            "use_spaces" => Bool(self.use_spaces),
+            "auto_indent" => Bool(self.auto_indent_enabled),
+            "show_whitespace" => Bool(self.show_whitespace),
+            "show_breadcrumbs" => Bool(self.show_breadcrumbs),
+            "line_number_width" => Number(f64::from(self.line_number_width)),
+            "vim_mode" => Bool(self.vim_mode_enabled),
+            "autosave" => Bool(self.autosave_enabled),
+            "autosave_interval_ms" => Number(self.autosave_interval_ms as f64),
+            "restore_session" => Bool(self.restore_session_enabled),
+            "discord_rpc" => Bool(self.discord_rpc_enabled),
+            "tab_drag_floating" => Bool(self.tab_drag_floating),
+            "theme" => Text(self.theme_name.clone()),
+            "follow_system_appearance" => Bool(self.follow_system_appearance),
+            "light_theme" => Text(self.light_theme_name.clone()),
+            "dark_theme" => Text(self.dark_theme_name.clone()),
+            _ => return None,
+        })
+    }
+
+    /// Every option and its current value, in [`OPTIONS`] order.
+    pub fn option_snapshot(&self) -> Vec<(&'static str, OptionValue)> {
+        OPTIONS
+            .iter()
+            .filter_map(|o| self.get_option(o.name).map(|v| (o.name, v)))
+            .collect()
+    }
+
+    /// Sets option `name` after checking its type and range.
+    pub fn set_option(&mut self, name: &str, value: OptionValue) -> Result<(), String> {
+        let spec = option_spec(name).ok_or_else(|| format!("unknown option {name}"))?;
+        spec.check(&value)?;
+        match value {
+            OptionValue::Bool(b) => match name {
+                "medium_code_font" => self.medium_code_font = b,
+                "use_spaces" => self.use_spaces = b,
+                "auto_indent" => self.auto_indent_enabled = b,
+                "show_whitespace" => self.show_whitespace = b,
+                "show_breadcrumbs" => self.show_breadcrumbs = b,
+                "vim_mode" => self.vim_mode_enabled = b,
+                "autosave" => self.autosave_enabled = b,
+                "restore_session" => self.restore_session_enabled = b,
+                "discord_rpc" => self.discord_rpc_enabled = b,
+                "tab_drag_floating" => self.tab_drag_floating = b,
+                "follow_system_appearance" => self.follow_system_appearance = b,
+                _ => return Err(format!("{name} isn't a true/false option")),
+            },
+            OptionValue::Number(n) => match name {
+                "font_size" => self.editor_font_size = n as f32,
+                "terminal_font_size" => self.terminal_font_size = n as f32,
+                "ui_scale" => self.ui_scale = n as f32,
+                "tab_size" => self.tab_size = n as usize,
+                "line_number_width" => self.line_number_width = n as f32,
+                "autosave_interval_ms" => self.autosave_interval_ms = n as u64,
+                _ => return Err(format!("{name} isn't a number option")),
+            },
+            OptionValue::Text(t) => match name {
+                "theme" => self.theme_name = t,
+                "light_theme" => self.light_theme_name = t,
+                "dark_theme" => self.dark_theme_name = t,
+                _ => return Err(format!("{name} isn't a text option")),
+            },
+        }
+        Ok(())
+    }
+}
+
 pub fn get_preferences_path() -> PathBuf {
     get_config_dir().join("preferences.lua")
 }
@@ -702,5 +974,55 @@ mod tests {
         assert!(!loaded.follow_system_appearance);
         assert_eq!(loaded.light_theme_name, "Pinel Blueberry Light");
         assert_eq!(loaded.dark_theme_name, "Pinel Blueberry Dark");
+    }
+
+    #[test]
+    fn test_get_option_covers_every_option() {
+        let prefs = EditorPreferences::default();
+        for spec in OPTIONS {
+            let value = prefs.get_option(spec.name);
+            assert!(value.is_some(), "{}", spec.name);
+            assert!(
+                spec.check(&value.unwrap_or(OptionValue::Bool(false))).is_ok(),
+                "{}",
+                spec.name
+            );
+        }
+        assert_eq!(prefs.option_snapshot().len(), OPTIONS.len());
+    }
+
+    #[test]
+    fn test_set_option_roundtrips_every_option() -> Result<(), String> {
+        let mut prefs = EditorPreferences::default();
+        for spec in OPTIONS {
+            let value = match spec.kind {
+                OptionKind::Bool => OptionValue::Bool(true),
+                OptionKind::Number { max, .. } | OptionKind::Integer { max, .. } => {
+                    OptionValue::Number(max)
+                },
+                OptionKind::Text => OptionValue::Text("Nord".to_string()),
+            };
+            prefs.set_option(spec.name, value.clone())?;
+            assert_eq!(prefs.get_option(spec.name), Some(value), "{}", spec.name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_set_option_rejects_out_of_range_and_wrong_type() {
+        let mut prefs = EditorPreferences::default();
+        let err = prefs
+            .set_option("font_size", OptionValue::Number(40.0))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("between 12 and 24"), "{err}");
+        assert!(prefs.set_option("tab_size", OptionValue::Number(2.5)).is_err());
+        assert!(prefs.set_option("vim_mode", OptionValue::Number(1.0)).is_err());
+        assert!(prefs.set_option("font_size", OptionValue::Number(f64::NAN)).is_err());
+        assert!(prefs.set_option("nope", OptionValue::Bool(true)).is_err());
+        assert_eq!(
+            prefs.editor_font_size,
+            EditorPreferences::default().editor_font_size
+        );
     }
 }
