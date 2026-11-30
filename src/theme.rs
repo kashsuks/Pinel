@@ -1171,6 +1171,71 @@ fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
     }
 }
 
+/// Configured value of [`TEXT_BODY`].
+pub fn text_body() -> f32 {
+    TEXT_BODY * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_XS`].
+pub fn text_xs() -> f32 {
+    TEXT_XS * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_SM`].
+pub fn text_sm() -> f32 {
+    TEXT_SM * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_MD`].
+pub fn text_md() -> f32 {
+    TEXT_MD * appearance().text_scale
+}
+
+/// Configured value of [`TEXT_LG`].
+pub fn text_lg() -> f32 {
+    TEXT_LG * appearance().text_scale
+}
+
+/// Configured value of [`SPACE_1`].
+pub fn space_1() -> f32 {
+    SPACE_1 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_2`].
+pub fn space_2() -> f32 {
+    SPACE_2 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_3`].
+pub fn space_3() -> f32 {
+    SPACE_3 * appearance().spacing_scale
+}
+
+/// Configured value of [`SPACE_4`].
+pub fn space_4() -> f32 {
+    SPACE_4 * appearance().spacing_scale
+}
+
+/// Configured value of [`RADIUS_SM`].
+pub fn radius_sm() -> f32 {
+    RADIUS_SM * appearance().radius_scale
+}
+
+/// Configured value of [`RADIUS_LG`].
+pub fn radius_lg() -> f32 {
+    RADIUS_LG * appearance().radius_scale
+}
+
+/// Configured value of [`BORDER_RADIUS`].
+pub fn border_radius() -> f32 {
+    BORDER_RADIUS * appearance().radius_scale
+}
+
+/// Configured value of [`BORDER_RADIUS_TAB`].
+pub fn border_radius_tab() -> f32 {
+    BORDER_RADIUS_TAB * appearance().radius_scale
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,69 +1657,4 @@ mod tests {
         assert!(editor.line_height() >= editor.font_size() * 1.4);
         Ok(())
     }
-}
-
-/// Configured value of [`TEXT_BODY`].
-pub fn text_body() -> f32 {
-    TEXT_BODY * appearance().text_scale
-}
-
-/// Configured value of [`TEXT_XS`].
-pub fn text_xs() -> f32 {
-    TEXT_XS * appearance().text_scale
-}
-
-/// Configured value of [`TEXT_SM`].
-pub fn text_sm() -> f32 {
-    TEXT_SM * appearance().text_scale
-}
-
-/// Configured value of [`TEXT_MD`].
-pub fn text_md() -> f32 {
-    TEXT_MD * appearance().text_scale
-}
-
-/// Configured value of [`TEXT_LG`].
-pub fn text_lg() -> f32 {
-    TEXT_LG * appearance().text_scale
-}
-
-/// Configured value of [`SPACE_1`].
-pub fn space_1() -> f32 {
-    SPACE_1 * appearance().spacing_scale
-}
-
-/// Configured value of [`SPACE_2`].
-pub fn space_2() -> f32 {
-    SPACE_2 * appearance().spacing_scale
-}
-
-/// Configured value of [`SPACE_3`].
-pub fn space_3() -> f32 {
-    SPACE_3 * appearance().spacing_scale
-}
-
-/// Configured value of [`SPACE_4`].
-pub fn space_4() -> f32 {
-    SPACE_4 * appearance().spacing_scale
-}
-
-/// Configured value of [`RADIUS_SM`].
-pub fn radius_sm() -> f32 {
-    RADIUS_SM * appearance().radius_scale
-}
-
-/// Configured value of [`RADIUS_LG`].
-pub fn radius_lg() -> f32 {
-    RADIUS_LG * appearance().radius_scale
-}
-
-/// Configured value of [`BORDER_RADIUS`].
-pub fn border_radius() -> f32 {
-    BORDER_RADIUS * appearance().radius_scale
-}
-
-/// Configured value of [`BORDER_RADIUS_TAB`].
-pub fn border_radius_tab() -> f32 {
-    BORDER_RADIUS_TAB * appearance().radius_scale
 }
