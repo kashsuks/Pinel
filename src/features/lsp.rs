@@ -4,11 +4,15 @@
 //! for supported language servers.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex, PoisonError},
 };
 
-use iced_code_editor::{LspClient, LspEvent, LspProcessClient, LspWorkspaceRoot};
+use iced_code_editor::{
+    LspClient, LspDocument, LspEvent, LspPosition, LspProcessClient, LspTextChange,
+    LspWorkspaceRoot,
+};
 
 /// Files and folders whose presence marks a directory as a project root.
 const ROOT_MARKERS: &[&str] = &[
@@ -27,6 +31,10 @@ pub struct LspManager {
     sender: mpsc::Sender<LspEvent>,
     receiver: Option<mpsc::Receiver<LspEvent>>,
     workspace_root: Option<PathBuf>,
+    /// Running servers, one per server and project root, shared by every tab
+    /// that uses them. Switching tabs reuses these instead of starting a new
+    /// process, so the server doesn't analyse the project again.
+    servers: ServerPool<LspProcessClient>,
     /// Set once any language server has started. Until then no events can
     /// arrive, so the app can skip polling for them.
     client_started: bool,
@@ -39,6 +47,7 @@ impl LspManager {
             sender,
             receiver: Some(receiver),
             workspace_root: None,
+            servers: ServerPool::new(),
             client_started: false,
         }
     }
@@ -47,22 +56,60 @@ impl LspManager {
         self.workspace_root = Some(root);
     }
 
-    /// Creates a new LSP process client for the given server key.
+    /// Returns a client for the given server key, for a file in `root_hint`.
     /// The client should be attached to a CodeEditor via `editor.attach_lsp()`.
+    ///
+    /// Tabs in the same project share one server: the first call for a
+    /// server and project root starts it, and later calls reuse it. A server
+    /// whose process has exited is started again.
     pub fn create_client(
         &mut self,
         server_key: &str,
         root_hint: Option<&Path>,
     ) -> Result<Box<dyn LspClient>, String> {
-        let root = self.root_dir(root_hint).map(|path| LspWorkspaceRoot {
-            uri: document_uri(&path),
-            path,
-        });
-        let client =
-            LspProcessClient::new_with_server(root.as_ref(), self.sender.clone(), server_key)
-                .map_err(|e| format!("Failed to start LSP server '{}': {}", server_key, e))?;
+        let root = self.root_dir(root_hint);
+        let id = ServerId {
+            key: server_key.to_string(),
+            root: root.clone(),
+        };
+        let sender = self.sender.clone();
+        let server = self.servers.get_or_start(id, || {
+            let root = root.map(|path| LspWorkspaceRoot {
+                uri: document_uri(&path),
+                path,
+            });
+            LspProcessClient::new_with_server(root.as_ref(), sender, server_key)
+                .map_err(|e| format!("Failed to start LSP server '{}': {}", server_key, e))
+        })?;
         self.client_started = true;
-        Ok(Box::new(client))
+        Ok(Box::new(SharedClient(server)))
+    }
+
+    /// Stops every server that none of `open` uses. Each entry is a server
+    /// key and the folder of a file that is still open, as passed to
+    /// [`Self::create_client`].
+    ///
+    /// Call this after closing a tab, so the last tab of a project takes its
+    /// server with it. A server still attached to an editor keeps running
+    /// until that editor detaches it.
+    pub fn stop_unused_servers<'a>(
+        &mut self,
+        open: impl IntoIterator<Item = (&'a str, Option<&'a Path>)>,
+    ) {
+        let in_use: HashSet<ServerId> = open
+            .into_iter()
+            .map(|(key, root_hint)| ServerId {
+                key: key.to_string(),
+                root: self.root_dir(root_hint),
+            })
+            .collect();
+        self.servers.retain(&in_use);
+    }
+
+    /// Stops every server, for when LSP support is turned off. A server still
+    /// attached to an editor keeps running until that editor detaches it.
+    pub fn stop_all_servers(&mut self) {
+        self.servers.clear();
     }
 
     /// Whether any language server has been started, so there may be
@@ -115,6 +162,112 @@ impl LspManager {
 impl Default for LspManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Identifies one running language server: which server, and the project
+/// root it was started in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ServerId {
+    key: String,
+    root: Option<PathBuf>,
+}
+
+/// A language server that [`ServerPool`] can share between tabs.
+trait PooledServer: LspClient {
+    /// Whether the server's process has exited, so it has to be started
+    /// again.
+    fn has_exited(&mut self) -> bool;
+}
+
+impl PooledServer for LspProcessClient {
+    fn has_exited(&mut self) -> bool {
+        LspProcessClient::has_exited(self)
+    }
+}
+
+/// Running language servers, one per [`ServerId`]. Dropping a server here
+/// stops its process once no editor holds it any more.
+struct ServerPool<S> {
+    servers: HashMap<ServerId, Arc<Mutex<S>>>,
+}
+
+impl<S: PooledServer> ServerPool<S> {
+    fn new() -> Self {
+        Self {
+            servers: HashMap::new(),
+        }
+    }
+
+    /// Returns the running server for `id`, or starts one with `start` when
+    /// there is none or the old one has exited.
+    fn get_or_start(
+        &mut self,
+        id: ServerId,
+        start: impl FnOnce() -> Result<S, String>,
+    ) -> Result<Arc<Mutex<S>>, String> {
+        if let Some(server) = self.servers.get(&id) {
+            if !lock(server).has_exited() {
+                return Ok(Arc::clone(server));
+            }
+            self.servers.remove(&id);
+        }
+        let server = Arc::new(Mutex::new(start()?));
+        self.servers.insert(id, Arc::clone(&server));
+        Ok(server)
+    }
+
+    /// Drops every server whose id isn't in `in_use`.
+    fn retain(&mut self, in_use: &HashSet<ServerId>) {
+        self.servers.retain(|id, _| in_use.contains(id));
+    }
+
+    fn clear(&mut self) {
+        self.servers.clear();
+    }
+}
+
+/// Locks a shared server. A panic while it was locked doesn't leave the
+/// server in a state worth refusing, so a poisoned lock is used as is.
+fn lock<S>(server: &Mutex<S>) -> std::sync::MutexGuard<'_, S> {
+    server.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One editor's handle on a server from [`ServerPool`]. Dropping it leaves
+/// the server running for the other tabs.
+struct SharedClient<S>(Arc<Mutex<S>>);
+
+impl<S: LspClient> LspClient for SharedClient<S> {
+    fn did_open(&mut self, document: &LspDocument, text: &str) {
+        lock(&self.0).did_open(document, text);
+    }
+
+    fn did_change(&mut self, document: &LspDocument, changes: &[LspTextChange]) {
+        lock(&self.0).did_change(document, changes);
+    }
+
+    fn did_save(&mut self, document: &LspDocument, text: &str) {
+        lock(&self.0).did_save(document, text);
+    }
+
+    fn did_close(&mut self, document: &LspDocument) {
+        lock(&self.0).did_close(document);
+    }
+
+    fn request_hover(&mut self, document: &LspDocument, position: LspPosition) {
+        lock(&self.0).request_hover(document, position);
+    }
+
+    fn request_completion(&mut self, document: &LspDocument, position: LspPosition) {
+        lock(&self.0).request_completion(document, position);
+    }
+
+    fn request_definition(&mut self, document: &LspDocument, position: LspPosition) {
+        lock(&self.0).request_definition(document, position);
+    }
+
+    fn request_document_symbols(&mut self, document: &LspDocument) {
+        lock(&self.0).request_document_symbols(document);
     }
 }
 
@@ -267,6 +420,128 @@ mod tests {
     /// A marker check that reports a marker in exactly the directories listed.
     fn markers_at<'a>(dirs: &'a [&'a str]) -> impl Fn(&Path) -> bool + 'a {
         move |dir| dirs.iter().any(|marked| Path::new(marked) == dir)
+    }
+
+    /// A server that only records whether it has "exited" and which calls
+    /// reached it.
+    #[derive(Default)]
+    struct FakeServer {
+        exited: bool,
+        opened: Vec<String>,
+    }
+
+    impl LspClient for FakeServer {
+        fn did_open(&mut self, document: &LspDocument, _text: &str) {
+            self.opened.push(document.uri.clone());
+        }
+    }
+
+    impl PooledServer for FakeServer {
+        fn has_exited(&mut self) -> bool {
+            self.exited
+        }
+    }
+
+    fn server_id(key: &str, root: &str) -> ServerId {
+        ServerId {
+            key: key.to_string(),
+            root: Some(PathBuf::from(root)),
+        }
+    }
+
+    fn fake_document(uri: &str) -> LspDocument {
+        LspDocument::new(uri.to_string(), "python")
+    }
+
+    #[test]
+    fn test_get_or_start_same_id_reuses_server() -> Result<(), Box<dyn Error>> {
+        let mut pool = ServerPool::new();
+        let mut starts = 0;
+
+        let first = pool.get_or_start(server_id("pyright", "/proj"), || {
+            starts += 1;
+            Ok(FakeServer::default())
+        })?;
+        let second = pool.get_or_start(server_id("pyright", "/proj"), || {
+            starts += 1;
+            Ok(FakeServer::default())
+        })?;
+
+        assert_eq!(starts, 1);
+        assert!(Arc::ptr_eq(&first, &second));
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_or_start_other_root_starts_new_server() -> Result<(), Box<dyn Error>> {
+        let mut pool = ServerPool::new();
+
+        let a = pool.get_or_start(server_id("pyright", "/a"), || Ok(FakeServer::default()))?;
+        let b = pool.get_or_start(server_id("pyright", "/b"), || Ok(FakeServer::default()))?;
+        let other_key =
+            pool.get_or_start(server_id("gopls", "/a"), || Ok(FakeServer::default()))?;
+
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &other_key));
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_or_start_exited_server_is_restarted() -> Result<(), Box<dyn Error>> {
+        let mut pool = ServerPool::new();
+        let first =
+            pool.get_or_start(server_id("pyright", "/proj"), || Ok(FakeServer::default()))?;
+        lock(&first).exited = true;
+
+        let second =
+            pool.get_or_start(server_id("pyright", "/proj"), || Ok(FakeServer::default()))?;
+
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!lock(&second).exited);
+        Ok(())
+    }
+
+    #[test]
+    fn test_get_or_start_failed_start_keeps_nothing() -> Result<(), Box<dyn Error>> {
+        let mut pool: ServerPool<FakeServer> = ServerPool::new();
+
+        let result = pool.get_or_start(server_id("pyright", "/proj"), || Err("missing".into()));
+
+        assert!(result.is_err());
+        assert!(pool.servers.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_retain_drops_servers_not_in_use() -> Result<(), Box<dyn Error>> {
+        let mut pool = ServerPool::new();
+        pool.get_or_start(server_id("pyright", "/a"), || Ok(FakeServer::default()))?;
+        pool.get_or_start(server_id("pyright", "/b"), || Ok(FakeServer::default()))?;
+
+        pool.retain(&HashSet::from([server_id("pyright", "/b")]));
+
+        assert_eq!(pool.servers.len(), 1);
+        assert!(pool.servers.contains_key(&server_id("pyright", "/b")));
+        Ok(())
+    }
+
+    #[test]
+    fn test_shared_client_calls_reach_pooled_server() -> Result<(), Box<dyn Error>> {
+        let mut pool = ServerPool::new();
+        let server =
+            pool.get_or_start(server_id("pyright", "/proj"), || Ok(FakeServer::default()))?;
+        let mut first_tab = SharedClient(Arc::clone(&server));
+        let mut second_tab = SharedClient(Arc::clone(&server));
+
+        first_tab.did_open(&fake_document("file:///proj/a.py"), "");
+        drop(first_tab);
+        second_tab.did_open(&fake_document("file:///proj/b.py"), "");
+
+        assert_eq!(
+            lock(&server).opened,
+            ["file:///proj/a.py", "file:///proj/b.py"]
+        );
+        Ok(())
     }
 
     #[test]

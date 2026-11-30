@@ -249,6 +249,16 @@ impl LspProcessClient {
         Self::new_with_command(root, events, &command, server_key)
     }
 
+    /// Whether the server process has exited, for example because it crashed.
+    ///
+    /// A host that keeps one client per server and shares it between
+    /// documents uses this to start a new server rather than keep sending
+    /// requests to a dead one. Returns `false` while the process is running,
+    /// and also when its state can't be read.
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
     /// Creates a new LSP client with a specific command.
     ///
     /// This is the internal implementation that spawns the process.
@@ -784,6 +794,31 @@ mod tests {
                 character: ec,
             },
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // has_exited
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn test_has_exited_finished_process_is_true() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, _writer_rx, _events_rx) = test_client();
+        // The stub process (`true`) exits straight away; wait for it so the
+        // check doesn't race the exit.
+        client.child.wait()?;
+        assert!(client.has_exited());
+        Ok(())
+    }
+
+    #[test]
+    fn test_has_exited_running_process_is_false() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, _writer_rx, _events_rx) = test_client();
+        client.child = Command::new("sleep").arg("30").spawn()?;
+        let running = client.has_exited();
+        client.child.kill()?;
+        client.child.wait()?;
+        assert!(!running);
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
