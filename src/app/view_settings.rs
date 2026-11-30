@@ -180,6 +180,7 @@ impl App {
         .height(Length::Fill)
         .style(|_theme| container::Style {
             background: Some(Background::Color(theme().bg_editor)),
+            text_color: Some(theme().text_primary),
             ..Default::default()
         });
 
@@ -221,7 +222,9 @@ impl App {
                 .size(TEXT_MD)
                 .color(theme().text_muted)
                 .width(Length::Fixed(140.0)),
-            text("1.0.0").size(TEXT_MD).color(theme().text_primary),
+            text(crate::features::updater::CURRENT_VERSION)
+                .size(TEXT_MD)
+                .color(theme().text_primary),
         ]
         .spacing(SPACE_3)
         .align_y(iced::Alignment::Center);
@@ -252,7 +255,35 @@ impl App {
             separator,
             app_name_row,
             version_row,
-            framework_row
+            framework_row,
+            Space::new().height(SPACE_2),
+            text("Updates").size(TEXT_LG).color(theme().text_primary),
+            iced::widget::checkbox(!self.update_state.disabled)
+                .label("Automatically check for updates")
+                .text_size(TEXT_MD)
+                .size(18)
+                .spacing(SPACE_2)
+                .style(settings_update_checkbox_style)
+                .on_toggle(Message::ToggleAutomaticUpdates),
+            row![
+                button(
+                    text(if self.update_check_in_flight {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    })
+                    .size(TEXT_MD)
+                )
+                .style(settings_action_style)
+                .padding([6, 10])
+                .on_press_maybe((!self.update_check_in_flight).then_some(Message::CheckForUpdate)),
+                button(text("What's New →").size(TEXT_MD))
+                    .style(settings_action_style)
+                    .padding([6, 10])
+                    .on_press(Message::ShowReleaseNotes),
+            ]
+            .spacing(SPACE_2),
+            text(&self.update_status).size(TEXT_SM).color(theme().text_muted)
         ]
         .spacing(SPACE_3)
         .width(Length::Fill)
@@ -265,9 +296,15 @@ impl App {
             column![
                 text(label).size(TEXT_MD).color(theme().text_primary),
                 row![
-                    button(text("−").size(TEXT_LG)).on_press(decrease).padding([4, 12]),
-                    text(value).size(TEXT_MD).width(80).center(),
-                    button(text("+").size(TEXT_LG)).on_press(increase).padding([4, 12]),
+                    button(text("−").size(TEXT_LG))
+                        .style(settings_action_style)
+                        .on_press(decrease)
+                        .padding([4, 12]),
+                    text(value).size(TEXT_MD).color(theme().text_primary).width(80).center(),
+                    button(text("+").size(TEXT_LG))
+                        .style(settings_action_style)
+                        .on_press(increase)
+                        .padding([4, 12]),
                 ]
                 .spacing(SPACE_2)
                 .align_y(iced::Alignment::Center),
@@ -307,6 +344,7 @@ impl App {
                     })
                     .size(TEXT_MD)
                 )
+                .style(settings_action_style)
                 .on_press(Message::SettingsToggleCodeWeight)
                 .padding([8, 12]),
             ]
@@ -318,8 +356,6 @@ impl App {
 
     pub(super) fn view_settings_preferences(&self) -> Element<'_, Message> {
         use iced::widget::Space;
-
-        use crate::theme::BUILTIN_THEMES;
 
         let heading = text("Preferences").size(18).color(theme().text_primary);
         let desc = text("Configure editor behavior, formatting, and appearance.")
@@ -675,11 +711,7 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Center);
 
-        let all_themes: Vec<&str> = {
-            let mut v: Vec<&str> = BUILTIN_THEMES.to_vec();
-            v.push("Custom (theme.lua)");
-            v
-        };
+        let all_themes: Vec<&str> = self.theme_names.iter().map(String::as_str).collect();
 
         let dropdown_trigger = button(
             row![
@@ -721,12 +753,12 @@ impl App {
             for name in &all_themes {
                 let is_active = self.active_theme_name == *name;
                 let item_color = if is_active {
-                    ACCENT_PURPLE
+                    theme().accent
                 } else {
                     theme().text_muted
                 };
                 let item_bg = if is_active {
-                    Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.15)))
+                    Some(Background::Color(theme().accent.scale_alpha(0.15)))
                 } else {
                     Some(Background::Color(theme().bg_secondary))
                 };
@@ -785,12 +817,95 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Start);
 
+        let follow_system = self.editor_preferences.follow_system_appearance;
+        let follow_system_row = row![
+            column![
+                text("Match System Appearance").size(TEXT_MD).color(theme().text_muted),
+                text("Switch between a light and a dark theme with your system")
+                    .size(TEXT_XS)
+                    .color(theme().text_muted),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(2)),
+            button(
+                text(if follow_system {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                })
+                .size(TEXT_MD)
+                .color(theme().text_primary)
+            )
+            .on_press(Message::SettingsToggleFollowSystemAppearance)
+            .style(|_theme, _status| button::Style {
+                background: Some(Background::Color(theme().bg_secondary)),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                text_color: theme().text_primary,
+                ..Default::default()
+            })
+            .padding(SETTINGS_CONTROL_PADDING),
+        ]
+        .spacing(SPACE_4)
+        .align_y(iced::Alignment::Center);
+
+        let appearance_picker = |label: &'static str,
+                                 hint: &'static str,
+                                 selected: &str,
+                                 on_select: fn(String) -> Message|
+         -> Element<'_, Message> {
+            row![
+                column![
+                    text(label).size(TEXT_MD).color(theme().text_muted),
+                    text(hint).size(TEXT_XS).color(theme().text_muted),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(2)),
+                iced::widget::pick_list(
+                    self.theme_names.clone(),
+                    Some(selected.to_string()),
+                    on_select,
+                )
+                .text_size(TEXT_MD)
+                .width(Length::Fixed(220.0)),
+            ]
+            .spacing(SPACE_4)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+
+        // While following the system, the light/dark pair replaces the single
+        // theme choice so it's clear which setting is in control.
+        let theme_choice: Element<'_, Message> = if follow_system {
+            column![
+                appearance_picker(
+                    "Light Theme",
+                    "Used when the system is in light mode",
+                    &self.editor_preferences.light_theme_name,
+                    Message::SettingsSelectLightTheme,
+                ),
+                appearance_picker(
+                    "Dark Theme",
+                    "Used when the system is in dark mode",
+                    &self.editor_preferences.dark_theme_name,
+                    Message::SettingsSelectDarkTheme,
+                ),
+            ]
+            .spacing(SPACE_3)
+            .into()
+        } else {
+            theme_row.into()
+        };
+
         let save_btn = button(text("Save Preferences").size(TEXT_MD).color(theme().text_primary))
             .on_press(Message::SettingsSavePreferences)
             .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.2))),
+                background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
                 border: iced::Border {
-                    color: ACCENT_PURPLE.scale_alpha(0.4),
+                    color: theme().accent.scale_alpha(0.4),
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -893,7 +1008,14 @@ impl App {
                     ..Default::default()
                 }
             ),
-            theme_row,
+            follow_system_row,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                |_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+                    ..Default::default()
+                }
+            ),
+            theme_choice,
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
                 |_theme| container::Style {
                     background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
@@ -1180,7 +1302,7 @@ impl App {
 
     pub(super) fn view_startup_page(&self) -> iced::Element<'_, Message> {
         use iced::{
-            widget::{column, container, row, scrollable, text},
+            widget::{column, container, row, text, Space},
             Background, Color, Length,
         };
 
@@ -1194,56 +1316,58 @@ impl App {
                       on: bool,
                       msg: Message|
          -> iced::Element<'_, Message> {
-            use crate::features::icons::{icon_handle, IconAsset, IconFormat};
+            // draw the switch as a pill track with a round knob so the
+            // on/off state reads from colour and knob position
+            const TRACK_W: f32 = 36.0;
+            const TRACK_H: f32 = 20.0;
+            const KNOB: f32 = 14.0;
+            const TRACK_PAD: f32 = (TRACK_H - KNOB) / 2.0;
 
-            // use the lucide toggle svgs directly
-            static TOGGLE_LEFT_SVG: &[u8] = include_bytes!("../assets/icons/toggle-left.svg");
-            static TOGGLE_RIGHT_SVG: &[u8] = include_bytes!("../assets/icons/toggle-right.svg");
-
-            let icon_bytes: &'static [u8] = if on {
-                TOGGLE_RIGHT_SVG
-            } else {
-                TOGGLE_LEFT_SVG
-            };
-            let icon_color = if on {
-                Color::from_rgb(0.133, 0.773, 0.369) // green when on
-            } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.35) // dim when off
-            };
-
-            let asset = IconAsset {
-                format: IconFormat::Svg,
-                bytes: icon_bytes,
-            };
-
-            // tint the svg by drawing it inside a coloured container
-            // should use stroke="currentColor" so we wrap in a container
-            // and apply a colour titned image widget
-            let icon_widget: iced::Element<'_, Message> =
-                iced::widget::image::Image::new(icon_handle(asset, 28))
-                    .width(Length::Fixed(28.0))
-                    .height(Length::Fixed(28.0))
-                    .into();
-
-            // now wrap in a container to apply the tint
-            // via opacity/colour overlay
-            let icon_container = container(icon_widget)
-                .width(Length::Fixed(32.0))
-                .height(Length::Fixed(32.0))
-                .center_x(Length::Fixed(32.0))
-                .center_y(Length::Fixed(32.0))
+            let knob = container(Space::new())
+                .width(Length::Fixed(KNOB))
+                .height(Length::Fixed(KNOB))
                 .style(move |_t| container::Style {
-                    background: Some(Background::Color(Color::from_rgba(
-                        icon_color.r,
-                        icon_color.g,
-                        icon_color.b,
-                        0.08,
-                    ))),
+                    background: Some(Background::Color(if on {
+                        theme().bg_primary
+                    } else {
+                        theme().text_muted
+                    })),
                     border: iced::Border {
-                        radius: RADIUS_SM.into(),
+                        radius: (KNOB / 2.0).into(),
                         ..Default::default()
                     },
                     ..Default::default()
+                });
+
+            let icon_container = container(knob)
+                .width(Length::Fixed(TRACK_W))
+                .height(Length::Fixed(TRACK_H))
+                .padding(TRACK_PAD)
+                .align_x(if on {
+                    iced::alignment::Horizontal::Right
+                } else {
+                    iced::alignment::Horizontal::Left
+                })
+                .align_y(iced::alignment::Vertical::Center)
+                .style(move |_t| {
+                    let colors = theme();
+                    container::Style {
+                        background: Some(Background::Color(if on {
+                            theme().accent
+                        } else {
+                            colors.bg_hover
+                        })),
+                        border: iced::Border {
+                            radius: (TRACK_H / 2.0).into(),
+                            width: if on {
+                                0.0
+                            } else {
+                                1.0
+                            },
+                            color: colors.border_subtle,
+                        },
+                        ..Default::default()
+                    }
                 });
             iced::widget::button(
                 row![
@@ -1280,17 +1404,12 @@ impl App {
             .map(|&name| {
                 let is_selected = self.startup_selected_theme == name;
                 let accent = if is_selected {
-                    crate::theme::ACCENT_PURPLE
+                    theme().accent
                 } else {
                     Color::from_rgba(1.0, 1.0, 1.0, 0.0)
                 };
                 let bg = if is_selected {
-                    Color::from_rgba(
-                        crate::theme::ACCENT_PURPLE.r,
-                        crate::theme::ACCENT_PURPLE.g,
-                        crate::theme::ACCENT_PURPLE.b,
-                        0.15,
-                    )
+                    Color::from_rgba(theme().accent.r, theme().accent.g, theme().accent.b, 0.15)
                 } else {
                     Color::from_rgba(1.0, 1.0, 1.0, 0.04)
                 };
@@ -1303,7 +1422,7 @@ impl App {
                         })
                         .size(TEXT_XS)
                         .color(if is_selected {
-                            crate::theme::ACCENT_PURPLE
+                            theme().accent
                         } else {
                             theme().text_muted
                         }),
@@ -1349,47 +1468,128 @@ impl App {
             }
         }
 
-        let continue_btn = iced::widget::button(text("Get Started →").size(14).color(Color::WHITE))
-            .on_press(Message::StartupPageDone)
-            .style(|_t, _s| iced::widget::button::Style {
-                background: Some(Background::Color(crate::theme::ACCENT_PURPLE)),
-                border: iced::Border {
-                    radius: 8.0.into(),
-                    ..Default::default()
-                },
-                text_color: Color::WHITE,
-                ..Default::default()
-            })
-            .padding(iced::Padding {
-                top: SPACE_3,
-                right: 32.0,
-                bottom: SPACE_3,
-                left: 32.0,
-            });
-
-        let left_panel = container(
-            scrollable(
-                column![
-                    text("Welcome to Pinel").size(28).color(theme().text_primary),
-                    text("A lightweight editor built with Rust.")
-                        .size(TEXT_MD)
-                        .color(theme().text_muted),
-                    iced::widget::Space::new().height(Length::Fixed(24.0)),
-                    text("Choose a theme").size(14).color(theme().text_muted),
-                    iced::widget::Space::new().height(Length::Fixed(8.0)),
-                    column(theme_rows).spacing(SPACE_2),
-                ]
-                .spacing(SPACE_2)
-                .padding(iced::Padding {
-                    top: 48.0,
-                    right: 32.0,
-                    bottom: 48.0,
-                    left: 48.0,
+        // one segmented control so exactly one editor mode is always chosen
+        let mode_segment =
+            |label: &'static str, selected: bool, msg: Message| -> iced::Element<'_, Message> {
+                iced::widget::button(
+                    container(text(label).size(TEXT_MD).color(if selected {
+                        theme().on_accent
+                    } else {
+                        theme().text_muted
+                    }))
+                    .center_x(Length::Fill),
+                )
+                .on_press(msg)
+                .style(move |_t, status| {
+                    let background = if selected {
+                        Some(Background::Color(theme().accent))
+                    } else if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(Background::Color(theme().bg_hover))
+                    } else {
+                        None
+                    };
+                    iced::widget::button::Style {
+                        background,
+                        border: iced::Border {
+                            radius: 6.0.into(),
+                            ..Default::default()
+                        },
+                        text_color: Color::TRANSPARENT,
+                        ..Default::default()
+                    }
                 })
-                .width(Length::Fill),
+                .padding(iced::Padding {
+                    top: SPACE_2,
+                    right: SPACE_3,
+                    bottom: SPACE_2,
+                    left: SPACE_3,
+                })
+                .width(Length::Fill)
+                .into()
+            };
+
+        let vim = self.startup_vim_mode;
+        let editor_mode = column![
+            container(
+                row![
+                    mode_segment("Standard", !vim, Message::StartupSetVimMode(false)),
+                    mode_segment("Vim", vim, Message::StartupSetVimMode(true)),
+                ]
+                .spacing(SPACE_1),
             )
-            .height(Length::Fill),
-        )
+            .padding(SPACE_1)
+            .width(Length::Fill)
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    width: 1.0,
+                    radius: RADIUS_LG.into(),
+                },
+                ..Default::default()
+            }),
+            text(if vim {
+                "hjkl navigation, normal/insert modes"
+            } else {
+                "Regular keyboard editing"
+            })
+            .size(TEXT_XS)
+            .color(theme().text_muted),
+        ]
+        .spacing(SPACE_2);
+
+        // text colour picked for contrast with the theme accent
+        let continue_btn =
+            iced::widget::button(text("Get Started →").size(14).color(theme().on_accent))
+                .on_press(Message::StartupPageDone)
+                .style(|_t, status| iced::widget::button::Style {
+                    background: Some(Background::Color(
+                        if matches!(status, iced::widget::button::Status::Hovered) {
+                            Color {
+                                a: 0.85,
+                                ..theme().accent
+                            }
+                        } else {
+                            theme().accent
+                        },
+                    )),
+                    border: iced::Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
+                    },
+                    text_color: theme().on_accent,
+                    ..Default::default()
+                })
+                .padding(iced::Padding {
+                    top: SPACE_3,
+                    right: 32.0,
+                    bottom: SPACE_3,
+                    left: 32.0,
+                });
+
+        let left_content = column![
+            text("Welcome to Pinel").size(28).color(theme().text_primary),
+            text("A lightweight editor built with Rust.")
+                .size(TEXT_MD)
+                .color(theme().text_muted),
+            Space::new().height(Length::Fixed(24.0)),
+            text("Choose a theme").size(14).color(theme().text_muted),
+            Space::new().height(Length::Fixed(8.0)),
+            column(theme_rows).spacing(SPACE_2),
+        ]
+        .spacing(SPACE_2)
+        .width(Length::Fill);
+
+        let left_panel = container(startup_centred(
+            left_content.into(),
+            STARTUP_LEFT_MAX_WIDTH,
+            iced::Padding {
+                top: 48.0,
+                right: 32.0,
+                bottom: 48.0,
+                left: 48.0,
+            },
+        ))
         .width(Length::FillPortion(3))
         .height(Length::Fill)
         .style(|_t| container::Style {
@@ -1397,94 +1597,70 @@ impl App {
             ..Default::default()
         });
 
-        let divider = container(iced::widget::Space::new())
-            .width(Length::Fixed(1.0))
-            .height(Length::Fill)
-            .style(|_t| container::Style {
-                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
-                ..Default::default()
-            });
+        let divider =
+            container(Space::new())
+                .width(Length::Fixed(1.0))
+                .height(Length::Fill)
+                .style(|_t| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.06))),
+                    ..Default::default()
+                });
 
-        let right_panel = container(
-            scrollable(
-                column![
-                    iced::widget::Space::new().height(Length::Fixed(48.0)),
-                    text("Editor Mode").size(14).color(theme().text_muted).width(Length::Fill),
-                    container(
-                        column![
-                            toggle(
-                                "Vim Mode",
-                                "hjkl navigation, normal/insert modes",
-                                self.startup_vim_mode,
-                                Message::StartupToggleVimMode
-                            ),
-                            container(iced::widget::Space::new())
-                                .width(Length::Fill)
-                                .height(Length::Fixed(1.0))
-                                .style(|_t| container::Style {
-                                    background: Some(Background::Color(Color::from_rgba(
-                                        1.0, 1.0, 1.0, 0.05,
-                                    ))),
-                                    ..Default::default()
-                                }),
-                            toggle(
-                                "Helix Mode",
-                                "Selection-first, motion-based editing",
-                                self.startup_helix_mode,
-                                Message::StartupToggleHelixMode
-                            ),
-                        ]
-                        .spacing(0),
-                    )
-                    .style(|_t| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
-                        border: iced::Border {
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                            width: 1.0,
-                            radius: RADIUS_LG.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .width(Length::Fill),
-                    iced::widget::Space::new().height(Length::Fixed(20.0)),
-                    text("System").size(14).color(theme().text_muted).width(Length::Fill),
-                    container(toggle(
-                        "Run on Startup",
-                        "Launch Pinel automatically at login",
-                        self.startup_run_on_startup,
-                        Message::StartupToggleRunOnStartup,
-                    ))
-                    .style(|_t| container::Style {
-                        background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
-                        border: iced::Border {
-                            color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                            width: 1.0,
-                            radius: RADIUS_LG.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .width(Length::Fill),
-                    iced::widget::Space::new().height(Length::Fill),
-                    container(continue_btn).width(Length::Fill).center_x(Length::Fill).padding(
-                        iced::Padding {
-                            top: 32.0,
-                            right: 0.0,
-                            bottom: 48.0,
-                            left: 0.0,
-                        }
-                    ),
-                ]
-                .spacing(SPACE_2)
-                .padding(iced::Padding {
-                    top: 0.0,
+        let right_content = column![
+            text("Editor Mode").size(14).color(theme().text_muted),
+            editor_mode,
+            Space::new().height(Length::Fixed(20.0)),
+            text("System").size(14).color(theme().text_muted),
+            container(toggle(
+                "Run on Startup",
+                "Launch Pinel automatically at login",
+                self.startup_run_on_startup,
+                Message::StartupToggleRunOnStartup,
+            ))
+            .style(|_t| container::Style {
+                background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.04))),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    width: 1.0,
+                    radius: RADIUS_LG.into(),
+                },
+                ..Default::default()
+            })
+            .width(Length::Fill),
+        ]
+        .spacing(SPACE_2)
+        .width(Length::Fill);
+
+        // kept outside the scrollable so it stays pinned to the bottom right
+        let footer = container(
+            row![
+                text("or press Enter").size(TEXT_XS).color(theme().text_muted),
+                continue_btn,
+            ]
+            .spacing(SPACE_3)
+            .align_y(iced::Alignment::Center),
+        )
+        .align_right(Length::Fill)
+        .padding(iced::Padding {
+            top: SPACE_4,
+            right: 40.0,
+            bottom: 32.0,
+            left: 32.0,
+        });
+
+        let right_panel = container(column![
+            startup_centred(
+                right_content.into(),
+                STARTUP_RIGHT_MAX_WIDTH,
+                iced::Padding {
+                    top: 48.0,
                     right: 40.0,
                     bottom: 0.0,
                     left: 32.0,
-                })
-                .width(Length::Fill),
-            )
-            .height(Length::Fill),
-        )
+                },
+            ),
+            footer,
+        ])
         .width(Length::FillPortion(2))
         .height(Length::Fill)
         .style(|_t| container::Style {
@@ -1497,6 +1673,30 @@ impl App {
             .height(Length::Fill)
             .into()
     }
+}
+
+/// Widest the startup page's theme list grows, so wide windows don't stretch it.
+const STARTUP_LEFT_MAX_WIDTH: f32 = 560.0;
+
+/// Widest the startup page's settings column grows.
+const STARTUP_RIGHT_MAX_WIDTH: f32 = 420.0;
+
+/// Centres startup page content in its panel, capped at `max_width`.
+///
+/// The scrollable is sized to its content, so the panel can centre it
+/// vertically and it only scrolls once the window is too short.
+fn startup_centred(
+    content: iced::Element<'_, Message>,
+    max_width: f32,
+    padding: iced::Padding,
+) -> iced::Element<'_, Message> {
+    use iced::widget::{container, scrollable};
+
+    let capped = container(content).max_width(max_width).padding(padding);
+    container(scrollable(container(capped).center_x(Length::Fill)).width(Length::Fill))
+        .center_y(Length::Fill)
+        .width(Length::Fill)
+        .into()
 }
 
 /// Padding shared by the settings toggle buttons and number inputs, so every
@@ -1527,5 +1727,64 @@ fn settings_input_style(
             radius: 4.0.into(),
         },
         ..search_input_style(iced_theme, status)
+    }
+}
+
+// Keep these controls on Pinel's palette rather than Iced's default light theme.
+fn settings_update_checkbox_style(
+    _theme: &iced::Theme,
+    status: iced::widget::checkbox::Status,
+) -> iced::widget::checkbox::Style {
+    use iced::widget::checkbox::Status;
+    let colors = theme();
+    let (checked, hovered, disabled) = match status {
+        Status::Active { is_checked } => (is_checked, false, false),
+        Status::Hovered { is_checked } => (is_checked, true, false),
+        Status::Disabled { is_checked } => (is_checked, false, true),
+    };
+    iced::widget::checkbox::Style {
+        background: Background::Color(if checked {
+            colors.text_primary
+        } else if hovered {
+            colors.bg_hover
+        } else {
+            colors.bg_secondary
+        }),
+        icon_color: colors.bg_editor,
+        border: iced::Border {
+            color: if checked || hovered {
+                colors.text_primary
+            } else {
+                colors.text_muted
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        text_color: Some(if disabled {
+            colors.text_dim
+        } else {
+            colors.text_primary
+        }),
+    }
+}
+
+fn settings_action_style(_theme: &iced::Theme, status: button::Status) -> button::Style {
+    let colors = theme();
+    button::Style {
+        background: match status {
+            button::Status::Hovered => Some(colors.bg_hover.into()),
+            button::Status::Pressed => Some(colors.bg_pressed.into()),
+            _ => None,
+        },
+        text_color: if status == button::Status::Disabled {
+            colors.text_dim
+        } else {
+            colors.text_primary
+        },
+        border: iced::Border {
+            radius: 6.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
     }
 }

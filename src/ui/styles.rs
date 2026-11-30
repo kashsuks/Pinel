@@ -129,6 +129,46 @@ pub fn tree_button_style(_theme: &Theme, status: ButtonStatus) -> ButtonStyle {
     }
 }
 
+/// A file tree row: a rounded hover background, and an accent tint when it
+/// is the file in the active tab.
+pub fn tree_row_style(selected: bool) -> impl Fn(&Theme, ButtonStatus) -> ButtonStyle {
+    move |_theme, status| {
+        let colors = theme();
+        let hovered = matches!(status, ButtonStatus::Hovered | ButtonStatus::Pressed);
+        let background = if selected {
+            Some(Color {
+                a: if hovered {
+                    0.22
+                } else {
+                    0.14
+                },
+                ..colors.accent
+            })
+        } else {
+            match status {
+                ButtonStatus::Hovered => Some(colors.bg_hover),
+                ButtonStatus::Pressed => Some(colors.bg_pressed),
+                _ => None,
+            }
+        };
+
+        ButtonStyle {
+            background: background.map(Background::Color),
+            text_color: if selected {
+                colors.text_primary
+            } else {
+                colors.text_secondary
+            },
+            border: Border {
+                radius: RADIUS_SM.into(),
+                ..Border::default()
+            },
+            shadow: Default::default(),
+            snap: false,
+        }
+    }
+}
+
 pub fn tab_button_style(is_active: bool) -> impl Fn(&Theme, ButtonStatus) -> ButtonStyle {
     move |_theme, status| {
         let (background, text_color) = if is_active {

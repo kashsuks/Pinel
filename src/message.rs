@@ -37,6 +37,9 @@ pub enum Message {
     FileTreeContextMenuClose,
     FileTreeNewFile,
     FileTreeNewFolder,
+    /// Create a folder (`true`) or file (`false`) in the project root, from
+    /// the file tree header.
+    FileTreeNewInRoot(bool),
     FileTreeRenameStart,
     FileTreeRenameInputChanged(String),
     FileTreeRenameSubmit,
@@ -134,6 +137,15 @@ pub enum Message {
     SettingsToggleAutoIndent,
     SettingsToggleShowWhitespace,
     SettingsToggleShowBreadcrumbs,
+    /// Turn "Match system appearance" on or off.
+    SettingsToggleFollowSystemAppearance,
+    /// Theme to use in light mode when following the system appearance.
+    SettingsSelectLightTheme(String),
+    /// Theme to use in dark mode when following the system appearance.
+    SettingsSelectDarkTheme(String),
+    /// The operating system's light or dark appearance, at startup or after
+    /// it changed.
+    SystemAppearanceChanged(iced::theme::Mode),
     SettingsToggleVimMode,
     SettingsToggleDiscordRpc,
     SettingsToggleRestoreSession,
@@ -170,12 +182,20 @@ pub enum Message {
     TabDragCancelled,
 
     WakaTimeApiKeyChanged(String),
-    WakaTimeApiKeyHoverStart,
-    WakaTimeApiKeyHoverEnd,
+    /// Toggle the WakaTime API key between masked and plain text.
+    WakaTimeToggleKeyVisibility,
+    /// Copy the WakaTime API key to the clipboard.
+    WakaTimeCopyKey,
+    /// Clear the "Copied" label, if no newer copy happened since (token).
+    WakaTimeCopiedReset(u64),
     WakaTimeApiUrlChanged(String),
     SaveWakaTimeSettings,
 
     DismissNotification,
+    /// Periodic check for saved theme files, to reload the active theme.
+    ThemeFilesTick,
+    /// A chord bound with `pinel.keymap.set` was pressed; run binding `index`.
+    RunKeymapBinding(usize),
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,
@@ -193,8 +213,8 @@ pub enum Message {
 
     StartupPageDone,
     StartupThemeSelected(String),
-    StartupToggleVimMode,
-    StartupToggleHelixMode,
+    /// Chooses the editor mode on the startup page: `true` for Vim, `false` for Standard.
+    StartupSetVimMode(bool),
     StartupToggleRunOnStartup,
 
     RefreshGitStatus,
@@ -308,8 +328,22 @@ pub enum Message {
     /// "no providers set up" prompt.
     OpenProviderSettings,
 
+    /// Begins post-restore startup work, including installed-release notes.
+    StartupReady,
+    /// Opens the installed release's notes on demand.
+    ShowReleaseNotes,
+    /// Receives installed-version notes from GitHub.
+    ReleaseNotesLoaded(Result<crate::features::updater::ReleaseNotes, String>),
     CheckForUpdate,
-    UpdateAvailable(crate::features::updater::UpdateInfo),
+    /// Completes a release check; manual checks always show their result.
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::features::updater::UpdateInfo>, String>,
+    },
+    /// Changes whether startup contacts GitHub for updates.
+    ToggleAutomaticUpdates(bool),
+    /// Suppresses automatic notifications for this release only.
+    SkipUpdateVersion,
     DismissUpdateBanner,
 
     // all the ones below are related to media playback

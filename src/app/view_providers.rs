@@ -123,9 +123,9 @@ impl App {
         let save_btn = button(text("Save").size(TEXT_MD).color(theme().text_primary))
             .on_press(Message::ProvidersSave)
             .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.2))),
+                background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
                 border: iced::Border {
-                    color: ACCENT_PURPLE.scale_alpha(0.4),
+                    color: theme().accent.scale_alpha(0.4),
                     width: 1.0,
                     radius: 4.0.into(),
                 },

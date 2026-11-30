@@ -7,19 +7,29 @@ impl App {
     /// Creates the application state and schedules an initial update check.
     #[allow(dead_code)]
     pub fn new() -> (Self, iced::Task<Message>) {
-        Self::new_with_path(None)
+        Self::new_with_path(None, true)
     }
 
-    pub fn new_with_path(startup_path: Option<std::path::PathBuf>) -> (Self, iced::Task<Message>) {
+    /// Creates the application state, opening `startup_path` if given.
+    ///
+    /// When `persist_session` is false the saved session is never written,
+    /// so a throwaway window (like `pinel connect`) leaves it untouched.
+    pub fn new_with_path(
+        startup_path: Option<std::path::PathBuf>,
+        persist_session: bool,
+    ) -> (Self, iced::Task<Message>) {
         let mut app = Self::default();
+        app.persist_session = persist_session;
 
-        let update_task = iced::Task::perform(
-            crate::features::updater::check_for_update(),
-            |result| match result {
-                Some(info) => Message::UpdateAvailable(info),
-                None => Message::DismissUpdateBanner,
-            },
+        app.update_banner = app.update_state.notification(
+            crate::features::updater::CURRENT_VERSION,
+            crate::features::updater::now(),
         );
+        let update_task = if app.update_state.check_due(crate::features::updater::now()) {
+            app.start_update_check(false)
+        } else {
+            iced::Task::none()
+        };
 
         let startup_task = match startup_path {
             Some(path) if path.is_dir() => iced::Task::done(Message::FolderOpened(path)),
@@ -28,7 +38,24 @@ impl App {
             None => app.restore_last_session_task(),
         };
 
-        (app, iced::Task::batch([update_task, startup_task]))
+        // Commands init.lua ran with pinel.commands.run while starting up.
+        let script_task = app.take_script_tasks();
+
+        let appearance_task = if app.editor_preferences.follow_system_appearance {
+            iced::system::theme().map(Message::SystemAppearanceChanged)
+        } else {
+            iced::Task::none()
+        };
+
+        (
+            app,
+            iced::Task::batch([
+                update_task,
+                script_task,
+                appearance_task,
+                startup_task.chain(iced::Task::done(Message::StartupReady)),
+            ]),
+        )
     }
 
     /// Restores the last saved session: reopens its folder and its tabs.

@@ -8,6 +8,7 @@ use iced::window;
 
 mod app;
 mod autocomplete;
+mod autostart;
 mod cli;
 mod config;
 mod discord_rpc;
@@ -39,11 +40,11 @@ fn main() -> iced::Result {
             }
             Ok(())
         },
-        None => run_gui(cli.path),
+        None => run_gui(cli.path, !cli.no_session),
     }
 }
 
-fn run_gui(startup_path: Option<PathBuf>) -> iced::Result {
+fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result {
     // `pinel .` passes a relative path, and language servers only attach to
     // absolute ones. If the working directory is unreadable, keep it as given.
     let startup_path = startup_path.map(|path| match std::env::current_dir() {
@@ -61,17 +62,19 @@ fn run_gui(startup_path: Option<PathBuf>) -> iced::Result {
     let window_height = prefs.window_height.max(480.0);
 
     iced::application(
-        move || app::App::new_with_path(startup_path.clone()),
+        move || app::App::new_with_path(startup_path.clone(), persist_session),
         app::App::update,
         app::App::view,
     )
     .title("Pinel")
     .scale_factor(app::App::ui_scale)
+    .theme(app::App::iced_theme)
     .subscription(|app| app.subscription())
     .font(FIRA_CODE_BOLD)
     .font(FIRA_CODE_REGULAR)
     .font(FIRA_CODE_MEDIUM)
     .font(SF_PRO)
+    .font(ui::codicon::FONT_BYTES)
     .default_font(iced::Font {
         family: iced::font::Family::Name("SF Pro"),
         weight: iced::font::Weight::Medium,

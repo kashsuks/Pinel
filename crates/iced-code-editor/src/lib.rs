@@ -248,8 +248,8 @@ pub use canvas_editor::bench_support;
 pub use canvas_editor::features::folding::FoldRegion;
 /// LSP integration types and traits for editor clients.
 pub use canvas_editor::lsp::{
-    LspClient, LspDocument, LspPosition, LspRange, LspSymbol, LspTextChange, compute_text_change,
-    symbol_path_at,
+    LspClient, LspDocument, LspPosition, LspRange, LspSymbol, LspSymbolKind, LspTextChange,
+    compute_text_change, symbol_details_path_at, symbol_path_at,
 };
 pub use canvas_editor::{
     ArrowDirection, CodeEditor, CommandHistory, ContextMenuEntry, ContextMenuItem, IndentStyle,
@@ -259,7 +259,9 @@ pub use i18n::{Language, Translations};
 pub use theme::{Catalog, Style, StyleFn, from_iced_theme};
 
 #[cfg(all(feature = "lsp-process", not(target_arch = "wasm32")))]
-pub use canvas_editor::lsp::process::{LspDiagnostic, LspEvent, LspProcessClient};
+pub use canvas_editor::lsp::process::{
+    LspDiagnostic, LspEvent, LspProcessClient, LspWorkspaceRoot,
+};
 
 #[cfg(all(feature = "lsp-process", not(target_arch = "wasm32")))]
 pub use canvas_editor::lsp::process::config::{

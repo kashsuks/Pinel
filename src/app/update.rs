@@ -204,10 +204,7 @@ impl App {
     /// Gives up on opening `path`: shows `message` as a toast and drops any
     /// tab focus, cursor restore or definition jump queued for it.
     fn abandon_open(&mut self, path: &Path, message: String) {
-        self.notification = Some(Notification {
-            message,
-            shown_at: Instant::now(),
-        });
+        self.notification = Some(Notification::error(message));
         if self.pending_active_tab_path.as_deref() == Some(path) {
             self.pending_active_tab_path = None;
         }
@@ -280,7 +277,7 @@ impl App {
         if self.window_size_dirty {
             self.window_size_dirty = false;
             // a failed size save is non-fatal and the next save retries
-            let _ = prefs::save_preferences(&self.editor_preferences);
+            let _ = self.save_preferences();
         }
     }
 
@@ -349,8 +346,14 @@ impl App {
             return iced::Task::none();
         };
 
-        if tab.path == Path::new("untitled") || !code_editor.is_modified() || tab.autosave_in_flight
-        {
+        if tab.autosave_in_flight {
+            return iced::Task::none();
+        }
+
+        // Nothing to write: drop the request so the autosave timer can stop.
+        // The next edit requests a new one.
+        if tab.path == Path::new("untitled") || !code_editor.is_modified() {
+            tab.autosave_requested_at = None;
             return iced::Task::none();
         }
 
@@ -1545,6 +1548,17 @@ impl App {
             },
             Message::FileTreeNewFile => self.create_file_tree_entry(false),
             Message::FileTreeNewFolder => self.create_file_tree_entry(true),
+            Message::FileTreeNewInRoot(is_folder) => {
+                let Some(root) = self.file_tree.as_ref().map(|tree| tree.root.clone()) else {
+                    return iced::Task::none();
+                };
+                self.context_menu = Some(crate::features::file_tree::ContextMenuTarget {
+                    path: root,
+                    is_dir: true,
+                    position: self.last_cursor_position,
+                });
+                self.create_file_tree_entry(is_folder)
+            },
             Message::FileTreeRenameStart => {
                 if let Some(target) = self.context_menu.take() {
                     self.rename_input = target
@@ -1584,18 +1598,14 @@ impl App {
                                         }
                                     },
                                     Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                                        self.notification = Some(Notification {
-                                            message: format!(
-                                                "A file or folder named \"{new_name}\" already exists"
-                                            ),
-                                            shown_at: Instant::now(),
-                                        });
+                                        self.notification = Some(Notification::error(format!(
+                                            "A file or folder named \"{new_name}\" already exists"
+                                        )));
                                     },
                                     Err(err) => {
-                                        self.notification = Some(Notification {
-                                            message: format!("Rename failed: {err}"),
-                                            shown_at: Instant::now(),
-                                        });
+                                        self.notification = Some(Notification::error(format!(
+                                            "Rename failed: {err}"
+                                        )));
                                     },
                                 }
                             }
@@ -1729,6 +1739,10 @@ impl App {
                     self.git_branch_generation = self.git_branch_generation.wrapping_add(1);
                 }
                 self.file_tree = Some(FileTree::new(path.clone()));
+                crate::config::recent_folders::push(&mut self.recent_folders, &path);
+                if let Err(e) = crate::config::recent_folders::save(&self.recent_folders) {
+                    eprintln!("Failed to save recent folders: {e}");
+                }
                 self.git_changes.clear();
                 self.git_tab_changes.clear();
                 self.all_workspace_files.clear();
@@ -1876,7 +1890,7 @@ impl App {
             },
             Message::SidebarResizeEnd => {
                 if self.resizing_sidebar {
-                    let _ = prefs::save_preferences(&self.editor_preferences);
+                    let _ = self.save_preferences();
                 }
                 self.resizing_sidebar = false;
                 self.resize_start_x = None;
@@ -2473,7 +2487,9 @@ impl App {
 
                 iced::Task::none()
             },
-            Message::MarkdownLinkClicked(_uri) => iced::Task::none(),
+            Message::MarkdownLinkClicked(uri) => {
+                self.update_message(Message::OpenUrl(uri.to_string()))
+            },
             Message::ToggleSearch => {
                 if self.search_visible {
                     self.search_visible = false;
@@ -2714,6 +2730,7 @@ impl App {
             },
             Message::CommandPaletteSelect(command_name) => {
                 self.close_command_palette();
+                self.reset_script_run_budget();
                 self.execute_palette_command(&command_name)
             },
             Message::CommandPaletteNavigate(delta) => {
@@ -2876,6 +2893,15 @@ impl App {
             Message::SettingsNavigate(section) => {
                 if section == "__toggle_theme_dropdown__" {
                     self.theme_dropdown_open = !self.theme_dropdown_open;
+                    if self.theme_dropdown_open {
+                        // Pick up themes added to ~/.config/pinel/themes since startup.
+                        let (names, warnings) =
+                            crate::config::theme_manager::available_theme_names();
+                        self.theme_names = names;
+                        if let Some(message) = crate::app::config_problems_message(&warnings) {
+                            self.notification = Some(Notification::error(message));
+                        }
+                    }
                 } else {
                     if section == "providers" {
                         self.refresh_providers_key_input();
@@ -2941,6 +2967,37 @@ impl App {
                 self.apply_show_whitespace_to_tabs();
                 iced::Task::none()
             },
+            Message::SettingsToggleFollowSystemAppearance => {
+                self.editor_preferences.follow_system_appearance =
+                    !self.editor_preferences.follow_system_appearance;
+                self.theme_dropdown_open = false;
+                let _ = self.save_preferences();
+                if self.editor_preferences.follow_system_appearance {
+                    iced::system::theme().map(Message::SystemAppearanceChanged)
+                } else {
+                    // Back to the single chosen theme.
+                    let name = self.editor_preferences.theme_name.clone();
+                    self.apply_named_theme(&name);
+                    iced::Task::none()
+                }
+            },
+            Message::SettingsSelectLightTheme(name) => {
+                self.editor_preferences.light_theme_name = name;
+                let _ = self.save_preferences();
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SettingsSelectDarkTheme(name) => {
+                self.editor_preferences.dark_theme_name = name;
+                let _ = self.save_preferences();
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SystemAppearanceChanged(mode) => {
+                self.system_appearance = Some(mode);
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
             Message::SettingsToggleShowBreadcrumbs => {
                 self.editor_preferences.show_breadcrumbs =
                     !self.editor_preferences.show_breadcrumbs;
@@ -2994,38 +3051,46 @@ impl App {
                 iced::Task::none()
             },
             Message::SettingsSavePreferences => {
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 self.apply_indent_style_to_tabs();
                 self.apply_auto_indent_to_tabs();
                 self.apply_show_whitespace_to_tabs();
                 self.apply_line_number_width_to_tabs();
                 self.apply_vim_mode_to_tabs();
-                self.notification = Some(Notification {
-                    message: "Preferences saved".to_string(),
-                    shown_at: Instant::now(),
-                });
+                self.notification = Some(Notification::success("Preferences saved"));
                 iced::Task::none()
             },
             Message::SettingsSelectTheme(name) => {
-                let new_theme = crate::theme::builtin_theme(&name);
+                let Some((new_theme, warnings)) =
+                    crate::config::theme_manager::load_named_theme(&name)
+                else {
+                    self.notification = Some(Notification::error(format!(
+                        "theme \"{name}\" wasn't found"
+                    )));
+                    self.theme_dropdown_open = false;
+                    return iced::Task::none();
+                };
+                self.notification =
+                    crate::app::config_problems_message(&warnings).map(Notification::error);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = name.clone();
                 self.editor_preferences.theme_name = name;
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsReloadTheme => {
                 use crate::config::theme_manager;
-                let lua_theme = theme_manager::load_theme();
-                let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
+                let (t, warnings) = theme_manager::load_theme_with_warnings();
+                self.notification =
+                    crate::app::config_problems_message(&warnings).map(Notification::error);
                 crate::theme::set_theme(t);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = "Custom (theme.lua)".to_string();
                 self.editor_preferences.theme_name = "Custom (theme.lua)".to_string();
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsToggleTabDragFloating => {
@@ -3050,7 +3115,7 @@ impl App {
                         "disabled"
                     }
                 ));
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::ToggleLsp => {
@@ -3235,12 +3300,29 @@ impl App {
                 self.wakatime.api_key = key;
                 iced::Task::none()
             },
-            Message::WakaTimeApiKeyHoverStart => {
-                self.wakatime_api_key_hovered = true;
+            Message::WakaTimeToggleKeyVisibility => {
+                self.wakatime_key_visible = !self.wakatime_key_visible;
                 iced::Task::none()
             },
-            Message::WakaTimeApiKeyHoverEnd => {
-                self.wakatime_api_key_hovered = false;
+            Message::WakaTimeCopyKey => {
+                self.wakatime_copy_token = self.wakatime_copy_token.wrapping_add(1);
+                self.wakatime_key_copied = true;
+                let token = self.wakatime_copy_token;
+                iced::Task::batch([
+                    iced::clipboard::write(self.wakatime.api_key.clone()),
+                    iced::Task::perform(
+                        async move {
+                            tokio::time::sleep(WAKATIME_COPIED_FLASH).await;
+                            token
+                        },
+                        Message::WakaTimeCopiedReset,
+                    ),
+                ])
+            },
+            Message::WakaTimeCopiedReset(token) => {
+                if token == self.wakatime_copy_token {
+                    self.wakatime_key_copied = false;
+                }
                 iced::Task::none()
             },
             Message::WakaTimeApiUrlChanged(url) => {
@@ -3350,6 +3432,11 @@ impl App {
             },
             Message::DismissNotification => {
                 self.notification = None;
+                iced::Task::none()
+            },
+            Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
+            Message::ThemeFilesTick => {
+                self.reload_theme_if_changed();
                 iced::Task::none()
             },
             Message::LspTick => {
@@ -3549,10 +3636,8 @@ impl App {
 
                     Err(err) => {
                         tab.autosave_requested_at = Some(Instant::now());
-                        self.notification = Some(Notification {
-                            message: format!("Autosave failed: {err}"),
-                            shown_at: Instant::now(),
-                        });
+                        self.notification =
+                            Some(Notification::error(format!("Autosave failed: {err}")));
                     },
                 }
 
@@ -3697,8 +3782,17 @@ impl App {
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
                 self.editor_preferences.theme_name = name;
-                let _ = crate::config::preferences::save_preferences(&self.editor_preferences);
-                iced::Task::none()
+                self.editor_preferences.vim_mode_enabled = self.startup_vim_mode;
+                self.apply_vim_mode_to_tabs();
+                let _ = self.save_preferences();
+                let run_on_startup = self.startup_run_on_startup;
+                // Off the UI thread: Windows shells out to reg.exe.
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::autostart::set_enabled(run_on_startup) {
+                        eprintln!("[autostart] failed to update launch at login: {e}");
+                    }
+                });
+                self.start_release_notes(false)
             },
             Message::StartupThemeSelected(name) => {
                 self.startup_selected_theme = name.clone();
@@ -3707,38 +3801,47 @@ impl App {
                 self.apply_editor_theme_to_tabs();
                 iced::Task::none()
             },
-            Message::StartupToggleVimMode => {
-                self.startup_vim_mode = !self.startup_vim_mode;
-                if self.startup_vim_mode {
-                    self.startup_helix_mode = false;
-                }
-                iced::Task::none()
-            },
-            Message::StartupToggleHelixMode => {
-                self.startup_helix_mode = !self.startup_helix_mode;
-                if self.startup_helix_mode {
-                    self.startup_vim_mode = false;
-                }
+            Message::StartupSetVimMode(enabled) => {
+                self.startup_vim_mode = enabled;
                 iced::Task::none()
             },
             Message::StartupToggleRunOnStartup => {
                 self.startup_run_on_startup = !self.startup_run_on_startup;
                 iced::Task::none()
             },
-            Message::CheckForUpdate => {
-                iced::Task::perform(crate::features::updater::check_for_update(), |result| {
-                    match result {
-                        Some(info) => Message::UpdateAvailable(info),
-                        None => Message::DismissUpdateBanner,
-                    }
-                })
+            Message::StartupReady => {
+                self.startup_ready = true;
+                self.start_release_notes(false)
             },
-            Message::UpdateAvailable(info) => {
-                self.update_banner = Some(info);
+            Message::ShowReleaseNotes => self.start_release_notes(true),
+            Message::ReleaseNotesLoaded(result) => self.finish_release_notes(result),
+            Message::CheckForUpdate => self.start_update_check(true),
+            Message::UpdateChecked { manual, result } => {
+                self.finish_update_check(manual, result);
+                iced::Task::none()
+            },
+            Message::ToggleAutomaticUpdates(enabled) => {
+                self.update_state.disabled = !enabled;
+                self.update_banner = self.update_state.notification(
+                    crate::features::updater::CURRENT_VERSION,
+                    crate::features::updater::now(),
+                );
+                self.save_update_state();
+                iced::Task::none()
+            },
+            Message::SkipUpdateVersion => {
+                if let Some(info) = self.update_banner.take() {
+                    self.update_state.skipped_version = Some(info.version);
+                    self.save_update_state();
+                }
                 iced::Task::none()
             },
             Message::DismissUpdateBanner => {
-                self.update_banner = None;
+                if let Some(info) = self.update_banner.take() {
+                    self.update_state
+                        .remind_tomorrow(info.version, crate::features::updater::now());
+                    self.save_update_state();
+                }
                 iced::Task::none()
             },
             Message::ActiveFileChanged => {

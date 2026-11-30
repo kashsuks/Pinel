@@ -92,30 +92,37 @@ impl App {
     }
 
     pub(super) fn view_notification_toast(&self) -> Element<'_, Message> {
-        let check_circle = container(text("✓").size(14).color(Color::from_rgb(0.40, 0.90, 0.55)))
+        let Some(notification) = &self.notification else {
+            return iced::widget::Space::new().into();
+        };
+        let palette = ToastPalette::for_kind(notification.kind);
+
+        let icon = container(text(palette.icon).size(14).color(palette.icon_color))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(26.0))
             .center_x(Length::Fixed(26.0))
             .center_y(Length::Fixed(26.0))
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.30, 0.85, 0.50, 0.15))),
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(palette.icon_background)),
                 border: iced::Border {
-                    color: Color::from_rgba(0.35, 0.88, 0.52, 0.35),
+                    color: palette.icon_border,
                     width: 1.0,
                     radius: 13.0.into(),
                 },
                 ..Default::default()
             });
 
-        let label =
-            text("Preferences saved").size(TEXT_MD).color(Color::from_rgb(0.85, 0.97, 0.88));
+        let label = text(notification.message.as_str())
+            .size(TEXT_MD)
+            .color(palette.text)
+            .width(Length::Shrink);
 
-        let dismiss_btn = button(text("×").size(14).color(Color::from_rgba(0.65, 0.90, 0.70, 0.7)))
+        let dismiss_btn = button(text("×").size(14).color(palette.dismiss))
             .on_press(Message::DismissNotification)
-            .style(|_theme, _status| button::Style {
+            .style(move |_theme, _status| button::Style {
                 background: None,
                 border: iced::Border::default(),
-                text_color: Color::from_rgba(0.65, 0.90, 0.70, 0.7),
+                text_color: palette.dismiss,
                 ..Default::default()
             })
             .padding(iced::Padding {
@@ -125,21 +132,21 @@ impl App {
                 left: SPACE_2,
             });
 
-        let toast_inner = row![check_circle, label, dismiss_btn]
-            .spacing(10)
-            .align_y(iced::Alignment::Center);
+        let toast_inner =
+            row![icon, label, dismiss_btn].spacing(10).align_y(iced::Alignment::Center);
 
         let toast = container(toast_inner)
+            .max_width(560.0)
             .padding(iced::Padding {
                 top: 10.0,
                 right: SPACE_4,
                 bottom: 10.0,
                 left: SPACE_3,
             })
-            .style(|_theme| container::Style {
-                background: Some(Background::Color(Color::from_rgba(0.07, 0.20, 0.10, 0.96))),
+            .style(move |_theme| container::Style {
+                background: Some(Background::Color(palette.background)),
                 border: iced::Border {
-                    color: Color::from_rgba(0.30, 0.78, 0.45, 0.40),
+                    color: palette.border,
                     width: 1.0,
                     radius: 12.0.into(),
                 },
@@ -171,51 +178,60 @@ impl App {
             return iced::widget::Space::new().into();
         };
 
-        let label = text(format!("Pinel {} is available", info.version))
-            .size(TEXT_MD)
-            .color(Color::from_rgb(0.85, 0.93, 1.0));
+        let label = text(format!(
+            "Pinel {} is available (installed: {})",
+            info.version,
+            crate::features::updater::CURRENT_VERSION
+        ))
+        .size(TEXT_MD)
+        .color(Color::from_rgb(0.85, 0.93, 1.0));
 
-        let open_btn = button(
-            text("Open release page →")
-                .size(TEXT_MD)
-                .color(Color::from_rgb(0.55, 0.75, 1.0)),
+        let open_btn =
+            button(text("View release →").size(TEXT_MD).color(Color::from_rgb(0.55, 0.75, 1.0)))
+                .on_press(Message::OpenUrl(info.url.clone()))
+                .style(|_theme, _status| button::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.30, 0.55, 1.0, 0.15))),
+                    border: iced::Border {
+                        color: Color::from_rgba(0.40, 0.65, 1.0, 0.35),
+                        width: 1.0,
+                        radius: RADIUS_SM.into(),
+                    },
+                    text_color: Color::from_rgb(0.55, 0.75, 1.0),
+                    ..Default::default()
+                })
+                .padding(iced::Padding {
+                    top: 5.0,
+                    right: SPACE_3,
+                    bottom: 5.0,
+                    left: SPACE_3,
+                });
+
+        let dismiss_btn = button(
+            text("Remind me tomorrow")
+                .size(TEXT_SM)
+                .color(Color::from_rgba(0.65, 0.80, 1.0, 0.7)),
         )
         .on_press(Message::DismissUpdateBanner)
         .style(|_theme, _status| button::Style {
-            background: Some(Background::Color(Color::from_rgba(0.30, 0.55, 1.0, 0.15))),
-            border: iced::Border {
-                color: Color::from_rgba(0.40, 0.65, 1.0, 0.35),
-                width: 1.0,
-                radius: RADIUS_SM.into(),
-            },
-            text_color: Color::from_rgb(0.55, 0.75, 1.0),
+            background: None,
+            border: iced::Border::default(),
+            text_color: Color::from_rgba(0.65, 0.80, 1.0, 0.7),
             ..Default::default()
         })
         .padding(iced::Padding {
-            top: 5.0,
-            right: SPACE_3,
-            bottom: 5.0,
-            left: SPACE_3,
+            top: 0.0,
+            right: SPACE_1,
+            bottom: 0.0,
+            left: SPACE_2,
         });
 
-        let dismiss_btn = button(text("×").size(14).color(Color::from_rgba(0.65, 0.80, 1.0, 0.7)))
-            .on_press(Message::DismissUpdateBanner)
-            .style(|_theme, _status| button::Style {
-                background: None,
-                border: iced::Border::default(),
-                text_color: Color::from_rgba(0.65, 0.80, 1.0, 0.7),
-                ..Default::default()
-            })
-            .padding(iced::Padding {
-                top: 0.0,
-                right: SPACE_1,
-                bottom: 0.0,
-                left: SPACE_2,
-            });
-
-        let banner_inner = row![label, open_btn, dismiss_btn]
-            .spacing(SPACE_3)
-            .align_y(iced::Alignment::Center);
+        let skip_btn =
+            button(text("Skip this version").size(TEXT_SM)).on_press(Message::SkipUpdateVersion);
+        let banner_inner = column![
+            label,
+            row![open_btn, dismiss_btn, skip_btn].spacing(SPACE_2)
+        ]
+        .spacing(SPACE_3);
 
         let banner = container(banner_inner)
             .padding(iced::Padding {
@@ -466,5 +482,45 @@ impl App {
                 ..Default::default()
             })
             .into()
+    }
+}
+
+/// Colours for one kind of toast.
+#[derive(Debug, Clone, Copy)]
+struct ToastPalette {
+    icon: &'static str,
+    icon_color: Color,
+    icon_background: Color,
+    icon_border: Color,
+    text: Color,
+    dismiss: Color,
+    background: Color,
+    border: Color,
+}
+
+impl ToastPalette {
+    fn for_kind(kind: crate::app::NotificationKind) -> Self {
+        match kind {
+            crate::app::NotificationKind::Success => Self {
+                icon: "✓",
+                icon_color: Color::from_rgb(0.40, 0.90, 0.55),
+                icon_background: Color::from_rgba(0.30, 0.85, 0.50, 0.15),
+                icon_border: Color::from_rgba(0.35, 0.88, 0.52, 0.35),
+                text: Color::from_rgb(0.85, 0.97, 0.88),
+                dismiss: Color::from_rgba(0.65, 0.90, 0.70, 0.7),
+                background: Color::from_rgba(0.07, 0.20, 0.10, 0.96),
+                border: Color::from_rgba(0.30, 0.78, 0.45, 0.40),
+            },
+            crate::app::NotificationKind::Error => Self {
+                icon: "!",
+                icon_color: Color::from_rgb(0.98, 0.50, 0.55),
+                icon_background: Color::from_rgba(0.95, 0.35, 0.42, 0.15),
+                icon_border: Color::from_rgba(0.95, 0.40, 0.45, 0.35),
+                text: Color::from_rgb(0.98, 0.88, 0.89),
+                dismiss: Color::from_rgba(0.95, 0.70, 0.72, 0.7),
+                background: Color::from_rgba(0.22, 0.07, 0.09, 0.96),
+                border: Color::from_rgba(0.85, 0.35, 0.40, 0.45),
+            },
+        }
     }
 }

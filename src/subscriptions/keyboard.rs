@@ -3,12 +3,13 @@
 use iced::{keyboard::Key, window, Event, Subscription};
 
 use crate::message::Message;
+use crate::scripting::keymap::{self, KeymapLookup};
 
 /// Emits keyboard shortcut messages for global editor actions.
 pub fn shortcuts() -> Subscription<Message> {
     iced::event::listen_with(|event, _status, _id| match event {
         Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            shortcut_for(&key, modifiers, false)
+            user_or_builtin_shortcut(&key, modifiers, false)
         },
         _ => None,
     })
@@ -21,10 +22,56 @@ pub fn shortcuts() -> Subscription<Message> {
 pub fn terminal_shortcuts() -> Subscription<Message> {
     iced::event::listen_with(|event, _status, _id| match event {
         Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-            shortcut_for(&key, modifiers, true)
+            user_or_builtin_shortcut(&key, modifiers, true)
         },
         _ => None,
     })
+}
+
+/// Emits startup page messages while the first-launch page is shown.
+///
+/// Replaces [`shortcuts`] there, so editor shortcuts can't fire behind the page.
+pub fn startup_page() -> Subscription<Message> {
+    iced::event::listen_with(|event, _status, _id| match event {
+        Event::Keyboard(iced::keyboard::Event::KeyPressed { key, .. }) => startup_key_for(&key),
+        _ => None,
+    })
+}
+
+/// Maps a key press on the startup page to its message: Enter continues.
+pub fn startup_key_for(key: &Key) -> Option<Message> {
+    match key {
+        Key::Named(iced::keyboard::key::Named::Enter) => Some(Message::StartupPageDone),
+        _ => None,
+    }
+}
+
+/// Checks the user keymap from `init.lua` first, then the built-in shortcuts.
+fn user_or_builtin_shortcut(
+    key: &Key,
+    modifiers: iced::keyboard::Modifiers,
+    terminal_focused: bool,
+) -> Option<Message> {
+    resolve_shortcut(
+        keymap::lookup(key, modifiers),
+        key,
+        modifiers,
+        terminal_focused,
+    )
+}
+
+/// What a key press does given what the user keymap says about it.
+fn resolve_shortcut(
+    lookup: KeymapLookup,
+    key: &Key,
+    modifiers: iced::keyboard::Modifiers,
+    terminal_focused: bool,
+) -> Option<Message> {
+    match lookup {
+        KeymapLookup::Bound(index) => Some(Message::RunKeymapBinding(index)),
+        KeymapLookup::Disabled => None,
+        KeymapLookup::Unbound => shortcut_for(key, modifiers, terminal_focused),
+    }
 }
 
 /// Maps a key press to the editor shortcut message it triggers, if any.
@@ -136,6 +183,20 @@ mod tests {
     }
 
     #[test]
+    fn test_startup_key_for_enter_continues() {
+        assert!(matches!(
+            startup_key_for(&Key::Named(Named::Enter)),
+            Some(Message::StartupPageDone)
+        ));
+    }
+
+    #[test]
+    fn test_startup_key_for_other_keys_is_ignored() {
+        assert!(startup_key_for(&ch("j")).is_none());
+        assert!(startup_key_for(&Key::Named(Named::Escape)).is_none());
+    }
+
+    #[test]
     fn test_shortcut_for_ctrl_w_in_terminal_is_ignored() {
         assert!(shortcut_for(&ch("w"), Modifiers::CTRL, true).is_none());
     }
@@ -189,6 +250,34 @@ mod tests {
         assert!(matches!(
             shortcut_for(&ch("w"), Modifiers::LOGO, false),
             Some(Message::CloseActiveTab)
+        ));
+    }
+
+    #[test]
+    fn test_resolve_shortcut_user_binding_wins() {
+        assert!(matches!(
+            resolve_shortcut(KeymapLookup::Bound(2), &ch("w"), Modifiers::LOGO, false),
+            Some(Message::RunKeymapBinding(2))
+        ));
+    }
+
+    #[test]
+    fn test_resolve_shortcut_disabled_builtin_does_nothing() {
+        assert!(
+            resolve_shortcut(KeymapLookup::Disabled, &ch("w"), Modifiers::LOGO, false).is_none()
+        );
+    }
+
+    #[test]
+    fn test_resolve_shortcut_unbound_falls_back_to_builtin() {
+        assert!(matches!(
+            resolve_shortcut(
+                KeymapLookup::Unbound,
+                &Key::Named(Named::F12),
+                Modifiers::empty(),
+                false
+            ),
+            Some(Message::GoToDefinition)
         ));
     }
 

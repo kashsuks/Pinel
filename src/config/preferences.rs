@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::theme_manager::{get_config_dir, load_theme, ThemeColors};
+use super::theme_manager::get_config_dir;
 
 #[derive(Debug, Clone)]
 pub struct EditorPreferences {
@@ -34,6 +34,13 @@ pub struct EditorPreferences {
     pub autosave_enabled: bool,
     pub autosave_interval_ms: u64,
     pub theme_name: String,
+    /// Switch between `light_theme_name` and `dark_theme_name` when the
+    /// operating system's appearance changes, instead of using `theme_name`.
+    pub follow_system_appearance: bool,
+    /// Theme used in light mode when following the system appearance.
+    pub light_theme_name: String,
+    /// Theme used in dark mode when following the system appearance.
+    pub dark_theme_name: String,
     pub window_width: f32,
     pub window_height: f32,
     /// Width of the line-number gutter in logical pixels (default 40).
@@ -65,6 +72,9 @@ impl Default for EditorPreferences {
             autosave_enabled: true,
             autosave_interval_ms: 300,
             theme_name: "Pinel Blueberry Dark".to_string(),
+            follow_system_appearance: false,
+            light_theme_name: "Pinel Blueberry Light".to_string(),
+            dark_theme_name: "Pinel Blueberry Dark".to_string(),
             window_width: 1200.0,
             window_height: 800.0,
             line_number_width: 40.0,
@@ -98,6 +108,17 @@ impl EditorPreferences {
         }
     }
 
+    /// The theme to use for system appearance `mode` when following the
+    /// system: the light or dark theme, or `theme_name` if the system
+    /// doesn't say.
+    pub fn theme_for_appearance(&self, mode: iced::theme::Mode) -> &str {
+        match mode {
+            iced::theme::Mode::Light => &self.light_theme_name,
+            iced::theme::Mode::Dark => &self.dark_theme_name,
+            iced::theme::Mode::None => &self.theme_name,
+        }
+    }
+
     pub fn indent_unit(&self) -> String {
         if self.use_spaces {
             " ".repeat(self.tab_size)
@@ -107,13 +128,310 @@ impl EditorPreferences {
     }
 }
 
-pub fn get_preferences_path() -> PathBuf {
-    get_config_dir().join("preferences.lua")
+/// The type and allowed range of a scriptable option.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OptionKind {
+    /// `true` or `false`.
+    Bool,
+    /// Any number in `min..=max`.
+    Number { min: f64, max: f64 },
+    /// A whole number in `min..=max`.
+    Integer { min: f64, max: f64 },
+    /// Text, such as a theme name.
+    Text,
 }
 
-#[allow(dead_code)]
-pub fn get_themes_dir() -> PathBuf {
-    get_config_dir().join("themes")
+/// An option `init.lua` can read and set through `pinel.opt`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OptionSpec {
+    /// Name in `pinel.opt`, e.g. `font_size`.
+    pub name: &'static str,
+    /// Type and range.
+    pub kind: OptionKind,
+    /// What it changes.
+    pub description: &'static str,
+}
+
+/// A value of a scriptable option.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+/// Every option `pinel.opt` exposes.
+pub const OPTIONS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "font_size",
+        kind: OptionKind::Number {
+            min: 12.0,
+            max: 24.0,
+        },
+        description: "Editor font size in px",
+    },
+    OptionSpec {
+        name: "terminal_font_size",
+        kind: OptionKind::Number {
+            min: 12.0,
+            max: 24.0,
+        },
+        description: "Terminal font size in px",
+    },
+    OptionSpec {
+        name: "medium_code_font",
+        kind: OptionKind::Bool,
+        description: "Use the medium weight of the code font",
+    },
+    OptionSpec {
+        name: "ui_scale",
+        kind: OptionKind::Number { min: 0.8, max: 1.5 },
+        description: "Zoom for the whole interface",
+    },
+    OptionSpec {
+        name: "tab_size",
+        kind: OptionKind::Integer {
+            min: 1.0,
+            max: 16.0,
+        },
+        description: "Spaces per indent level",
+    },
+    OptionSpec {
+        name: "use_spaces",
+        kind: OptionKind::Bool,
+        description: "Indent with spaces instead of tabs",
+    },
+    OptionSpec {
+        name: "auto_indent",
+        kind: OptionKind::Bool,
+        description: "Keep the indent of the previous line on Enter",
+    },
+    OptionSpec {
+        name: "show_whitespace",
+        kind: OptionKind::Bool,
+        description: "Show spaces as · and tabs as →",
+    },
+    OptionSpec {
+        name: "show_breadcrumbs",
+        kind: OptionKind::Bool,
+        description: "Show the project › file › symbol row",
+    },
+    OptionSpec {
+        name: "line_number_width",
+        kind: OptionKind::Number {
+            min: 20.0,
+            max: 120.0,
+        },
+        description: "Width of the line number gutter in px",
+    },
+    OptionSpec {
+        name: "vim_mode",
+        kind: OptionKind::Bool,
+        description: "Vim keybindings in the editor",
+    },
+    OptionSpec {
+        name: "autosave",
+        kind: OptionKind::Bool,
+        description: "Save files automatically after edits",
+    },
+    OptionSpec {
+        name: "autosave_interval_ms",
+        kind: OptionKind::Integer {
+            min: 30.0,
+            max: 1000.0,
+        },
+        description: "Delay before an autosave, in milliseconds",
+    },
+    OptionSpec {
+        name: "restore_session",
+        kind: OptionKind::Bool,
+        description: "Reopen the last folder and tabs on start",
+    },
+    OptionSpec {
+        name: "discord_rpc",
+        kind: OptionKind::Bool,
+        description: "Show what you're editing on Discord",
+    },
+    OptionSpec {
+        name: "tab_drag_floating",
+        kind: OptionKind::Bool,
+        description: "Drag tabs as a floating ghost",
+    },
+    OptionSpec {
+        name: "theme",
+        kind: OptionKind::Text,
+        description: "Theme name (built-in, user theme or \"Custom (theme.lua)\")",
+    },
+    OptionSpec {
+        name: "follow_system_appearance",
+        kind: OptionKind::Bool,
+        description: "Switch between light_theme and dark_theme with the system",
+    },
+    OptionSpec {
+        name: "light_theme",
+        kind: OptionKind::Text,
+        description: "Theme for light mode when following the system",
+    },
+    OptionSpec {
+        name: "dark_theme",
+        kind: OptionKind::Text,
+        description: "Theme for dark mode when following the system",
+    },
+];
+
+impl OptionSpec {
+    /// Checks `value` has this option's type and range.
+    pub fn check(&self, value: &OptionValue) -> Result<(), String> {
+        let name = self.name;
+        match (self.kind, value) {
+            (OptionKind::Bool, OptionValue::Bool(_)) | (OptionKind::Text, OptionValue::Text(_)) => {
+                Ok(())
+            },
+            (OptionKind::Number { min, max }, OptionValue::Number(n)) => {
+                if n.is_finite() && (min..=max).contains(n) {
+                    Ok(())
+                } else {
+                    Err(format!("{name} must be between {min} and {max}, got {n}"))
+                }
+            },
+            (OptionKind::Integer { min, max }, OptionValue::Number(n)) => {
+                if n.fract() == 0.0 && (min..=max).contains(n) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{name} must be a whole number from {min} to {max}, got {n}"
+                    ))
+                }
+            },
+            (kind, value) => Err(format!("{name} must be {}, got {value:?}", kind.describe())),
+        }
+    }
+}
+
+impl OptionKind {
+    fn describe(&self) -> &'static str {
+        match self {
+            OptionKind::Bool => "true or false",
+            OptionKind::Number { .. } => "a number",
+            OptionKind::Integer { .. } => "a whole number",
+            OptionKind::Text => "text",
+        }
+    }
+}
+
+/// An option `init.lua` set with `pinel.opt`: the value from the
+/// preferences file before, and the value the script set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptOverride {
+    /// Option name.
+    pub name: String,
+    /// Value from `preferences.lua` before the script changed it.
+    pub file_value: OptionValue,
+    /// Value the script set.
+    pub script_value: OptionValue,
+}
+
+/// The preferences to write to disk: `effective` with every option a script
+/// set put back to its file value, so `init.lua` settings stay in
+/// `init.lua`. An option changed again since (e.g. in Settings) no longer
+/// equals its script value and is saved as is.
+pub fn preferences_to_save(
+    effective: &EditorPreferences,
+    overrides: &[ScriptOverride],
+) -> EditorPreferences {
+    let mut saved = effective.clone();
+    for o in overrides {
+        if effective.get_option(&o.name).as_ref() == Some(&o.script_value) {
+            // Same type as before, so this can't fail; ignore if it somehow does.
+            let _ = saved.set_option(&o.name, o.file_value.clone());
+        }
+    }
+    saved
+}
+
+/// The spec for option `name`.
+pub fn option_spec(name: &str) -> Option<&'static OptionSpec> {
+    OPTIONS.iter().find(|o| o.name == name)
+}
+
+impl EditorPreferences {
+    /// The current value of option `name` (see [`OPTIONS`]).
+    pub fn get_option(&self, name: &str) -> Option<OptionValue> {
+        use OptionValue::{Bool, Number, Text};
+        Some(match name {
+            "font_size" => Number(f64::from(self.editor_font_size)),
+            "terminal_font_size" => Number(f64::from(self.terminal_font_size)),
+            "medium_code_font" => Bool(self.medium_code_font),
+            "ui_scale" => Number(f64::from(self.ui_scale)),
+            "tab_size" => Number(self.tab_size as f64),
+            "use_spaces" => Bool(self.use_spaces),
+            "auto_indent" => Bool(self.auto_indent_enabled),
+            "show_whitespace" => Bool(self.show_whitespace),
+            "show_breadcrumbs" => Bool(self.show_breadcrumbs),
+            "line_number_width" => Number(f64::from(self.line_number_width)),
+            "vim_mode" => Bool(self.vim_mode_enabled),
+            "autosave" => Bool(self.autosave_enabled),
+            "autosave_interval_ms" => Number(self.autosave_interval_ms as f64),
+            "restore_session" => Bool(self.restore_session_enabled),
+            "discord_rpc" => Bool(self.discord_rpc_enabled),
+            "tab_drag_floating" => Bool(self.tab_drag_floating),
+            "theme" => Text(self.theme_name.clone()),
+            "follow_system_appearance" => Bool(self.follow_system_appearance),
+            "light_theme" => Text(self.light_theme_name.clone()),
+            "dark_theme" => Text(self.dark_theme_name.clone()),
+            _ => return None,
+        })
+    }
+
+    /// Every option and its current value, in [`OPTIONS`] order.
+    pub fn option_snapshot(&self) -> Vec<(&'static str, OptionValue)> {
+        OPTIONS
+            .iter()
+            .filter_map(|o| self.get_option(o.name).map(|v| (o.name, v)))
+            .collect()
+    }
+
+    /// Sets option `name` after checking its type and range.
+    pub fn set_option(&mut self, name: &str, value: OptionValue) -> Result<(), String> {
+        let spec = option_spec(name).ok_or_else(|| format!("unknown option {name}"))?;
+        spec.check(&value)?;
+        match value {
+            OptionValue::Bool(b) => match name {
+                "medium_code_font" => self.medium_code_font = b,
+                "use_spaces" => self.use_spaces = b,
+                "auto_indent" => self.auto_indent_enabled = b,
+                "show_whitespace" => self.show_whitespace = b,
+                "show_breadcrumbs" => self.show_breadcrumbs = b,
+                "vim_mode" => self.vim_mode_enabled = b,
+                "autosave" => self.autosave_enabled = b,
+                "restore_session" => self.restore_session_enabled = b,
+                "discord_rpc" => self.discord_rpc_enabled = b,
+                "tab_drag_floating" => self.tab_drag_floating = b,
+                "follow_system_appearance" => self.follow_system_appearance = b,
+                _ => return Err(format!("{name} isn't a true/false option")),
+            },
+            OptionValue::Number(n) => match name {
+                "font_size" => self.editor_font_size = n as f32,
+                "terminal_font_size" => self.terminal_font_size = n as f32,
+                "ui_scale" => self.ui_scale = n as f32,
+                "tab_size" => self.tab_size = n as usize,
+                "line_number_width" => self.line_number_width = n as f32,
+                "autosave_interval_ms" => self.autosave_interval_ms = n as u64,
+                _ => return Err(format!("{name} isn't a number option")),
+            },
+            OptionValue::Text(t) => match name {
+                "theme" => self.theme_name = t,
+                "light_theme" => self.light_theme_name = t,
+                "dark_theme" => self.dark_theme_name = t,
+                _ => return Err(format!("{name} isn't a text option")),
+            },
+        }
+        Ok(())
+    }
+}
+
+pub fn get_preferences_path() -> PathBuf {
+    get_config_dir().join("preferences.lua")
 }
 
 pub fn load_preferences() -> EditorPreferences {
@@ -207,6 +525,15 @@ fn parse_preferences(content: &str) -> EditorPreferences {
                 "theme_name" => {
                     prefs.theme_name = value.to_string();
                 },
+                "follow_system_appearance" => {
+                    prefs.follow_system_appearance = value == "true";
+                },
+                "light_theme_name" if !value.is_empty() => {
+                    prefs.light_theme_name = value.to_string();
+                },
+                "dark_theme_name" if !value.is_empty() => {
+                    prefs.dark_theme_name = value.to_string();
+                },
                 "window_width" => {
                     if let Ok(width) = value.parse::<f32>() {
                         prefs.window_width = width.clamp(640.0, 10000.0);
@@ -251,38 +578,6 @@ fn parse_dimension(value: &str, target: &mut f32, min: f32, max: f32) {
 pub fn save_preferences(prefs: &EditorPreferences) -> Result<(), std::io::Error> {
     let path = get_preferences_path();
     save_preferences_to_path(prefs, &path)
-}
-
-#[allow(dead_code)]
-pub fn list_available_themes() -> Vec<String> {
-    let mut themes = vec!["default".to_string()];
-    let themes_dir = get_themes_dir();
-    if let Ok(entries) = fs::read_dir(&themes_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.ends_with(".lua") {
-                    themes.push(name.trim_end_matches(".lua").to_string());
-                }
-            }
-        }
-    }
-    themes
-}
-
-#[allow(dead_code)]
-pub fn load_theme_by_name(name: &str) -> ThemeColors {
-    if name == "default" {
-        return ThemeColors::default();
-    }
-
-    let theme_path = get_themes_dir().join(format!("{}.lua", name));
-    if let Ok(content) = fs::read_to_string(&theme_path) {
-        if let Ok(theme) = ThemeColors::from_lua(&content) {
-            return theme;
-        }
-    }
-
-    load_theme()
 }
 
 fn read_preferences_from(path: &PathBuf) -> Option<EditorPreferences> {
@@ -344,6 +639,10 @@ return {{
     -- Autosave interval in milliseconds (30–1000)
     autosave_interval_ms = {},
     theme_name = "{}",
+    -- Switch between the light and dark theme with the system appearance
+    follow_system_appearance = {},
+    light_theme_name = "{}",
+    dark_theme_name = "{}",
     window_width = {},
     window_height = {},
     -- Width of the line-number gutter in logical pixels (20–120)
@@ -370,6 +669,9 @@ return {{
         prefs.autosave_enabled,
         prefs.autosave_interval_ms,
         prefs.theme_name,
+        prefs.follow_system_appearance,
+        prefs.light_theme_name,
+        prefs.dark_theme_name,
         prefs.window_width,
         prefs.window_height,
         prefs.line_number_width,
@@ -662,5 +964,131 @@ mod tests {
         assert!(path.is_file());
         read_preferences_from(&path).ok_or("file should parse")?;
         Ok(())
+    }
+
+    #[test]
+    fn test_theme_for_appearance_picks_light_or_dark() {
+        let prefs = EditorPreferences {
+            theme_name: "Nord".to_string(),
+            light_theme_name: "Day".to_string(),
+            dark_theme_name: "Night".to_string(),
+            ..EditorPreferences::default()
+        };
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::Light), "Day");
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::Dark), "Night");
+        assert_eq!(prefs.theme_for_appearance(iced::theme::Mode::None), "Nord");
+    }
+
+    #[test]
+    fn test_save_preferences_to_path_roundtrips_appearance_themes(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.lua");
+        let prefs = EditorPreferences {
+            follow_system_appearance: true,
+            light_theme_name: "GitHub Dark".to_string(),
+            dark_theme_name: "Deep Ocean".to_string(),
+            ..EditorPreferences::default()
+        };
+        save_preferences_to_path(&prefs, &path)?;
+        let loaded = parse_preferences(&std::fs::read_to_string(&path)?);
+        assert!(loaded.follow_system_appearance);
+        assert_eq!(loaded.light_theme_name, "GitHub Dark");
+        assert_eq!(loaded.dark_theme_name, "Deep Ocean");
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_preferences_appearance_defaults() {
+        let loaded = parse_preferences("return {\n}\n");
+        assert!(!loaded.follow_system_appearance);
+        assert_eq!(loaded.light_theme_name, "Pinel Blueberry Light");
+        assert_eq!(loaded.dark_theme_name, "Pinel Blueberry Dark");
+    }
+
+    #[test]
+    fn test_get_option_covers_every_option() {
+        let prefs = EditorPreferences::default();
+        for spec in OPTIONS {
+            let value = prefs.get_option(spec.name);
+            assert!(value.is_some(), "{}", spec.name);
+            assert!(
+                spec.check(&value.unwrap_or(OptionValue::Bool(false))).is_ok(),
+                "{}",
+                spec.name
+            );
+        }
+        assert_eq!(prefs.option_snapshot().len(), OPTIONS.len());
+    }
+
+    #[test]
+    fn test_set_option_roundtrips_every_option() -> Result<(), String> {
+        let mut prefs = EditorPreferences::default();
+        for spec in OPTIONS {
+            let value = match spec.kind {
+                OptionKind::Bool => OptionValue::Bool(true),
+                OptionKind::Number { max, .. } | OptionKind::Integer { max, .. } => {
+                    OptionValue::Number(max)
+                },
+                OptionKind::Text => OptionValue::Text("Nord".to_string()),
+            };
+            prefs.set_option(spec.name, value.clone())?;
+            assert_eq!(prefs.get_option(spec.name), Some(value), "{}", spec.name);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_set_option_rejects_out_of_range_and_wrong_type() {
+        let mut prefs = EditorPreferences::default();
+        let err = prefs
+            .set_option("font_size", OptionValue::Number(40.0))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("between 12 and 24"), "{err}");
+        assert!(prefs.set_option("tab_size", OptionValue::Number(2.5)).is_err());
+        assert!(prefs.set_option("vim_mode", OptionValue::Number(1.0)).is_err());
+        assert!(prefs.set_option("font_size", OptionValue::Number(f64::NAN)).is_err());
+        assert!(prefs.set_option("nope", OptionValue::Bool(true)).is_err());
+        assert_eq!(
+            prefs.editor_font_size,
+            EditorPreferences::default().editor_font_size
+        );
+    }
+
+    #[test]
+    fn test_preferences_to_save_restores_script_values() -> Result<(), String> {
+        let mut effective = EditorPreferences::default();
+        effective.set_option("theme", OptionValue::Text("Nord".into()))?;
+        effective.set_option("font_size", OptionValue::Number(20.0))?;
+        let overrides = vec![
+            ScriptOverride {
+                name: "theme".into(),
+                file_value: OptionValue::Text("Pinel Blueberry Dark".into()),
+                script_value: OptionValue::Text("Nord".into()),
+            },
+            ScriptOverride {
+                name: "font_size".into(),
+                file_value: OptionValue::Number(16.0),
+                script_value: OptionValue::Number(18.0),
+            },
+        ];
+        let saved = preferences_to_save(&effective, &overrides);
+        // theme still has the script's value, so the file value is saved
+        assert_eq!(saved.theme_name, "Pinel Blueberry Dark");
+        // font_size was changed again (20, not the script's 18), so it's kept
+        assert_eq!(saved.editor_font_size, 20.0);
+        // the in-memory preferences are untouched
+        assert_eq!(effective.theme_name, "Nord");
+        Ok(())
+    }
+
+    #[test]
+    fn test_preferences_to_save_without_overrides_is_unchanged() {
+        let prefs = EditorPreferences::default();
+        assert_eq!(
+            preferences_to_save(&prefs, &[]).theme_name,
+            prefs.theme_name
+        );
     }
 }
