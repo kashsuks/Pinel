@@ -45,6 +45,11 @@ Run `pinel .` to open the current folder.
 - Themes and Lua config in `~/.config/pinel/`
 - Remote editing over SSH (`pinel connect user@host`)
 
+## Customization
+
+See the [configuration and plugin guide](DOCS/CUSTOMIZATION.md) or
+[start with a custom theme](DOCS/CODE_EDITOR_COLOR_CUSTOMIZATION.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Questions go in [Discussions](https://github.com/kashsuks/pinel/discussions).
