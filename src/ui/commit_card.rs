@@ -1,7 +1,8 @@
 //! the floating card shown when the cursor rests on a commit in the graph
 
+use crate::theme::ui_text;
 use iced::{
-    widget::{button, column, container, mouse_area, row, text},
+    widget::{button, column, container, mouse_area, row},
     Background, Border, Color, Element, Length, Shadow, Vector,
 };
 
@@ -11,7 +12,7 @@ use crate::{
         git_commit::{relative_time, CommitDetail},
     },
     message::Message,
-    theme::{theme, SPACE_1, SPACE_2, SPACE_3, TEXT_SM, TEXT_XS},
+    theme::{space_1, space_2, space_3, text_sm, text_xs, theme},
     ui::git_graph::{pill, ref_color},
 };
 
@@ -41,19 +42,20 @@ pub fn view_commit_card<'a>(
         None => relative_time(now, commit.timestamp),
     };
     let header = row![
-        text(&commit.author).size(TEXT_SM).color(primary),
-        text(when).size(TEXT_SM).color(muted),
+        ui_text(&commit.author).size(text_sm()).color(primary),
+        ui_text(when).size(text_sm()).color(muted),
     ]
-    .spacing(SPACE_2);
+    .spacing(space_2());
 
-    let mut message = column![text(&commit.subject).size(TEXT_SM).color(primary)].spacing(SPACE_1);
+    let mut message =
+        column![ui_text(&commit.subject).size(text_sm()).color(primary)].spacing(space_1());
     if let Some(body) = detail.map(|d| d.body.as_str()).filter(|b| !b.is_empty()) {
-        message = message.push(text(body).size(TEXT_XS).color(muted));
+        message = message.push(ui_text(body).size(text_xs()).color(muted));
     }
 
     let stats: Element<'a, Message> = match detail {
         Some(d) => row![
-            text(format!(
+            ui_text(format!(
                 "{} file{} changed,",
                 d.files_changed,
                 if d.files_changed == 1 {
@@ -62,14 +64,14 @@ pub fn view_commit_card<'a>(
                     "s"
                 }
             ))
-            .size(TEXT_XS)
+            .size(text_xs())
             .color(muted),
-            text(format!("{} insertions(+),", d.insertions)).size(TEXT_XS).color(GREEN),
-            text(format!("{} deletions(-)", d.deletions)).size(TEXT_XS).color(RED),
+            ui_text(format!("{} insertions(+),", d.insertions)).size(text_xs()).color(GREEN),
+            ui_text(format!("{} deletions(-)", d.deletions)).size(text_xs()).color(RED),
         ]
-        .spacing(SPACE_1)
+        .spacing(space_1())
         .into(),
-        None => text("Loading details...").size(TEXT_XS).color(muted).into(),
+        None => ui_text("Loading details...").size(text_xs()).color(muted).into(),
     };
 
     let pills = row(commit
@@ -79,12 +81,12 @@ pub fn view_commit_card<'a>(
         .map(|r| pill(r.name.clone(), ref_color(r))))
     .spacing(6);
 
-    let mut footer = row![text(commit.short_hash()).size(TEXT_XS).color(muted)]
-        .spacing(SPACE_3)
+    let mut footer = row![ui_text(commit.short_hash()).size(text_xs()).color(muted)]
+        .spacing(space_3())
         .align_y(iced::Alignment::Center);
     if let Some(url) = detail.and_then(|d| d.github_url.clone()) {
         footer = footer.push(
-            button(text("Open on GitHub").size(TEXT_XS).color(LINK))
+            button(ui_text("Open on GitHub").size(text_xs()).color(LINK))
                 .padding(0)
                 .style(|_theme, _status| button::Style {
                     text_color: LINK,
@@ -94,8 +96,8 @@ pub fn view_commit_card<'a>(
         );
     }
 
-    let card = container(column![header, message, stats, pills, footer].spacing(SPACE_2))
-        .padding(SPACE_3)
+    let card = container(column![header, message, stats, pills, footer].spacing(space_2()))
+        .padding(space_3())
         .width(Length::Fixed(CARD_WIDTH))
         .style(|_theme| container::Style {
             background: Some(Background::Color(theme().bg_secondary)),

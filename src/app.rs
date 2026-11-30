@@ -12,9 +12,7 @@ use std::{
 use frostmark::MarkState;
 use iced::{
     keyboard::Modifiers,
-    widget::{
-        button, column, container, markdown, mouse_area, row, scrollable, stack, text, text_input,
-    },
+    widget::{button, column, container, markdown, mouse_area, row, scrollable, stack},
     window, Background, Color, Element, Length, Subscription,
 };
 use iced_code_editor::{CodeEditor, Message as EditorMessage};
@@ -552,6 +550,7 @@ pub(crate) fn config_problems_message(problems: &[String]) -> Option<String> {
 impl Default for App {
     fn default() -> Self {
         let editor_preferences = prefs::load_preferences();
+        set_appearance(&editor_preferences);
 
         let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
@@ -827,7 +826,7 @@ impl App {
         for tab in &mut self.tabs {
             if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
                 code_editor.set_font(font);
-                apply_code_metrics(code_editor, size);
+                apply_code_metrics(code_editor, size, self.editor_preferences.code_line_height);
             }
         }
         if let Some(terminal) = &mut self.terminal_pane {
@@ -867,7 +866,11 @@ impl App {
         editor.set_command_palette_enabled(false);
         editor.set_line_numbers_enabled(true);
         editor.set_wrap_enabled(false);
-        apply_code_metrics(&mut editor, self.editor_preferences.editor_font_size);
+        apply_code_metrics(
+            &mut editor,
+            self.editor_preferences.editor_font_size,
+            self.editor_preferences.code_line_height,
+        );
 
         // iced-code-editor builtin indentation
         let indent_style = if self.editor_preferences.use_spaces {
@@ -1354,10 +1357,11 @@ impl App {
     /// Updates whatever depends on option `name` after it changed: open
     /// editors, the terminal, or the active theme.
     pub(super) fn apply_option_change(&mut self, name: &str) {
+        set_appearance(&self.editor_preferences);
         match name {
-            "font_size" | "terminal_font_size" | "medium_code_font" => {
-                self.apply_typography_to_tabs()
-            },
+            "sidebar_width" => self.sidebar_width = self.editor_preferences.sidebar_width,
+            "font_size" | "terminal_font_size" | "medium_code_font" | "code_font_family"
+            | "code_line_height" => self.apply_typography_to_tabs(),
             "tab_size" | "use_spaces" => self.apply_indent_style_to_tabs(),
             "auto_indent" => self.apply_auto_indent_to_tabs(),
             "show_whitespace" => self.apply_show_whitespace_to_tabs(),
