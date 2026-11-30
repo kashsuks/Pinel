@@ -59,6 +59,12 @@ pub fn apply_code_metrics(editor: &mut CodeEditor, font_size: f32, line_height: 
     editor.set_line_height(font_size * line_height);
 }
 
+/// Applies canvas and syntax colours together to a new or existing editor.
+pub fn apply_editor_theme(editor: &mut CodeEditor, colors: &ThemeColors) {
+    editor.set_theme(colors.editor_style);
+    editor.set_syntax_theme(Some(colors.syntax_theme.clone()));
+}
+
 // Spacing Scale (used for padding and spacing between widgets)
 /// Spacing step 1: the tightest gap between related elements.
 pub const SPACE_1: f32 = 4.0;
