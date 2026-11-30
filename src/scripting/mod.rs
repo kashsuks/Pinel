@@ -60,6 +60,7 @@ pub fn restricted_lua() -> LuaResult<Lua> {
 
     const STEP: u32 = 10_000;
     let executed = Arc::new(AtomicU64::new(0));
+    lua.set_app_data(InstructionBudget(Arc::clone(&executed)));
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(STEP),
         move |_, _| {
@@ -73,6 +74,170 @@ pub fn restricted_lua() -> LuaResult<Lua> {
     );
 
     Ok(lua)
+}
+
+/// Instructions run so far in a [`restricted_lua`] engine.
+struct InstructionBudget(Arc<AtomicU64>);
+
+/// Gives a [`restricted_lua`] engine its full instruction budget again, so
+/// the cap applies to each call rather than the engine's whole life. Does
+/// nothing for other engines.
+pub fn reset_instruction_budget(lua: &Lua) {
+    if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
+        budget.0.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Something a plugin may be allowed to do beyond the `pinel` API. Plugins
+/// list what they need in `plugin.toml`, and the user approves it.
+// Used by plugin loading (#209), which is stacked on this change.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Permission {
+    /// Read and write files: `pinel.fs`.
+    Fs,
+    /// Run programs: `pinel.shell`.
+    Shell,
+    /// Reserved for a future network API; grants nothing yet.
+    Network,
+}
+
+// Used by plugin loading (#209), which is stacked on this change.
+#[allow(dead_code)]
+impl Permission {
+    /// Every permission.
+    pub const ALL: [Permission; 3] = [Permission::Fs, Permission::Shell, Permission::Network];
+
+    /// Parses a manifest name: `fs`, `shell` or `network`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// Name used in `plugin.toml`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Permission::Fs => "fs",
+            Permission::Shell => "shell",
+            Permission::Network => "network",
+        }
+    }
+
+    /// What granting it allows, for the approval prompt.
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Permission::Fs => "read and write any file you can",
+            Permission::Shell => "run programs on your computer",
+            Permission::Network => "use the network (not available yet)",
+        }
+    }
+}
+
+// Used by plugin loading (#209), which is stacked on this change.
+#[allow(dead_code)]
+/// How long `pinel.shell.run` waits for a program before stopping it.
+const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Installs `pinel.fs` (with [`Permission::Fs`]) and `pinel.shell` (with
+/// [`Permission::Shell`]). Without them those tables don't exist at all.
+// Used by plugin loading (#209), which is stacked on this change.
+#[allow(dead_code)]
+fn install_permissions(lua: &Lua, permissions: &[Permission]) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+
+    if permissions.contains(&Permission::Fs) {
+        let fs_table = lua.create_table()?;
+        fs_table.set(
+            "read",
+            lua.create_function(|lua, path: String| {
+                fs::read_to_string(&path)
+                    .map_err(|e| located_error(lua, format!("fs.read {path}: {e}")))
+            })?,
+        )?;
+        fs_table.set(
+            "write",
+            lua.create_function(|lua, (path, text): (String, String)| {
+                fs::write(&path, text)
+                    .map_err(|e| located_error(lua, format!("fs.write {path}: {e}")))
+            })?,
+        )?;
+        fs_table.set(
+            "exists",
+            lua.create_function(|_, path: String| Ok(std::path::Path::new(&path).exists()))?,
+        )?;
+        fs_table.set(
+            "list",
+            lua.create_function(|lua, path: String| {
+                let entries = fs::read_dir(&path)
+                    .map_err(|e| located_error(lua, format!("fs.list {path}: {e}")))?;
+                let mut names: Vec<String> = entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                Ok(names)
+            })?,
+        )?;
+        pinel.set("fs", fs_table)?;
+    }
+
+    if permissions.contains(&Permission::Shell) {
+        let shell = lua.create_table()?;
+        shell.set(
+            "run",
+            lua.create_function(|lua, (program, args): (String, Option<Vec<String>>)| {
+                let output =
+                    run_with_timeout(&program, &args.unwrap_or_default(), SHELL_TIMEOUT)
+                        .map_err(|e| located_error(lua, format!("shell.run {program}: {e}")))?;
+                let result = lua.create_table()?;
+                result.set("status", output.status.code())?;
+                result.set(
+                    "stdout",
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                )?;
+                result.set(
+                    "stderr",
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                )?;
+                Ok(result)
+            })?,
+        )?;
+        pinel.set("shell", shell)?;
+    }
+
+    Ok(())
+}
+
+/// Runs `program` with `args` (no shell, so nothing in them is
+/// interpreted), stopping it after `timeout`.
+// Used by plugin loading (#209), which is stacked on this change.
+#[allow(dead_code)]
+fn run_with_timeout(
+    program: &str,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return child.wait_with_output();
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("stopped after {}s", timeout.as_secs()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Something `init.lua` asked the editor to do. Lua calls queue these and
@@ -335,7 +500,23 @@ impl std::fmt::Debug for ScriptRuntime {
 impl ScriptRuntime {
     /// A fresh runtime with the `pinel` API installed.
     pub fn new() -> Result<Self, String> {
-        let lua = Lua::new();
+        Self::with_lua(Lua::new())
+    }
+
+    /// A runtime for a third-party plugin: the `pinel` API on a
+    /// [`restricted_lua`] engine (no `os`, `io`, `require` or `load`; memory
+    /// and per-call instruction limits), plus only the APIs `permissions`
+    /// grant.
+    // Used by plugin loading (#209), which is stacked on this change.
+    #[allow(dead_code)]
+    pub fn sandboxed(permissions: &[Permission]) -> Result<Self, String> {
+        let lua = restricted_lua().map_err(|e| lua_error_message(&e))?;
+        let runtime = Self::with_lua(lua)?;
+        install_permissions(&runtime.lua, permissions).map_err(|e| lua_error_message(&e))?;
+        Ok(runtime)
+    }
+
+    fn with_lua(lua: Lua) -> Result<Self, String> {
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
@@ -390,6 +571,7 @@ impl ScriptRuntime {
                     self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
                 // Release the lock: the function may update this item.
                 drop(status);
+                reset_instruction_budget(&self.lua);
                 function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
                 Ok(BindingOutcome::Ran)
             },
@@ -430,6 +612,7 @@ impl ScriptRuntime {
         functions
             .into_iter()
             .filter_map(|function| {
+                reset_instruction_budget(&self.lua);
                 function
                     .call::<()>(argument.clone())
                     .err()
@@ -460,6 +643,7 @@ impl ScriptRuntime {
             self.lua.registry_value(&command.function).map_err(|e| lua_error_message(&e))?;
         // Release the lock: the command may register or list commands itself.
         drop(commands);
+        reset_instruction_budget(&self.lua);
         function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
         Ok(true)
     }
@@ -490,6 +674,7 @@ impl ScriptRuntime {
                     self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
                 // Release the lock: the function may call pinel.keymap itself.
                 drop(state);
+                reset_instruction_budget(&self.lua);
                 function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
                 Ok(BindingOutcome::Ran)
             },
@@ -505,6 +690,7 @@ impl ScriptRuntime {
 
     /// Runs `source`, naming it `chunk_name` in error messages.
     pub fn run(&self, source: &str, chunk_name: &str) -> Result<(), String> {
+        reset_instruction_budget(&self.lua);
         self.lua
             .load(source)
             .set_name(format!("={chunk_name}"))
@@ -1370,6 +1556,86 @@ mod tests {
             selection: "main".into(),
         }));
         Ok(runtime)
+    }
+
+    #[test]
+    fn test_sandboxed_runtime_has_api_but_no_os_io() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        runtime.run(
+            r#"assert(os == nil and io == nil and require == nil and load == nil)
+               assert(pinel.fs == nil and pinel.shell == nil)
+               pinel.ui.show_sidebar(false)"#,
+            "plugin.lua",
+        )?;
+        assert_eq!(runtime.take_commands().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_instruction_limit_is_per_call() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        // ~3 instructions per iteration: 10M iterations is about 30M of the
+        // 50M budget, so it only passes twice if the budget resets per call.
+        let busy = "local x = 0 for i = 1, 10000000 do x = x + 1 end";
+        runtime.run(busy, "plugin.lua")?;
+        runtime.run(busy, "plugin.lua")?;
+        let err = runtime.run("while true do end", "plugin.lua").err().unwrap_or_default();
+        assert!(err.contains("ran too long"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_fs_permission() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("note.txt");
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs])?;
+        runtime.run(
+            &format!(
+                r#"local p = {path:?}
+                   pinel.fs.write(p, "hello")
+                   assert(pinel.fs.exists(p) and pinel.fs.read(p) == "hello")
+                   assert(pinel.fs.list({dir:?})[1] == "note.txt")
+                   assert(pinel.shell == nil)"#,
+                path = file.to_string_lossy(),
+                dir = dir.path().to_string_lossy()
+            ),
+            "plugin.lua",
+        )?;
+        assert_eq!(fs::read_to_string(&file)?, "hello");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_sandboxed_shell_permission() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Shell])?;
+        runtime.run(
+            r#"local r = pinel.shell.run("echo", { "hi; rm -rf /" })
+               assert(r.status == 0, tostring(r.status))
+               assert(r.stdout == "hi; rm -rf /\n", r.stdout)
+               assert(pinel.fs == nil)"#,
+            "plugin.lua",
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_run_with_timeout_stops_slow_programs() {
+        let result = run_with_timeout(
+            "sleep",
+            &["5".to_string()],
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn test_permission_parse_and_names() {
+        for permission in Permission::ALL {
+            assert_eq!(Permission::parse(permission.name()), Some(permission));
+            assert!(!permission.describe().is_empty());
+        }
+        assert_eq!(Permission::parse("root"), None);
     }
 
     #[test]
