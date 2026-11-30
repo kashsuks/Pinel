@@ -15,6 +15,10 @@ permissions:
 jobs:
   prepare-release:
     runs-on: ubuntu-latest
+    # Listing draft releases needs write access.
+    permissions:
+      contents: write
+      pull-requests: read
     outputs:
       should_release: ${{ steps.check.outputs.should_release }}
       base_version: ${{ steps.check.outputs.base_version }}
@@ -87,19 +91,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PUBLISH_VERSION: ${{ steps.check.outputs.publish_version }}
+          RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
         run: |
+          # Hand-written notes in an existing draft for this tag win over the
+          # generated commit list.
+          gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq "[.[] | select(.draft and .tag_name == \"${RELEASE_TAG}\")][0].body // \"\"" \
+            > /tmp/draft_body.md
+
           prev_tag=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
           range="HEAD"
           if [ -n "$prev_tag" ]; then
             range="${prev_tag}..HEAD"
           fi
 
-          {
-            echo "# What's New in Pinel ${PUBLISH_VERSION}"
-            echo
-            # Include squash commits, which have no merge commit / PR number.
-            git log "$range" --no-merges --format='- %s'
-          } > /tmp/release_body.md
+          if [ -n "$(tr -d "[:space:]" < /tmp/draft_body.md)" ]; then
+            cp /tmp/draft_body.md /tmp/release_body.md
+          else
+            {
+              echo "# What's New in Pinel ${PUBLISH_VERSION}"
+              echo
+              # Include squash commits, which have no merge commit / PR number.
+              git log "$range" --no-merges --format='- %s'
+            } > /tmp/release_body.md
+          fi
 
           {
             echo "release_body<<RELEASE_BODY_EOF"
