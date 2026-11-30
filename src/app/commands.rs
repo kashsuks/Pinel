@@ -86,12 +86,17 @@ impl App {
                 return iced::Task::perform(async {}, |_| Message::PreviewMarkdown);
             },
             "Reload Config" => {
-                self.reload_config();
+                return self.reload_config();
             },
             "Go to Definition" => {
                 return iced::Task::perform(async {}, |_| Message::GoToDefinition);
             },
-            _ => {},
+            // Anything else may be a command registered by init.lua.
+            other => {
+                let task = self.run_user_command(other);
+                self.vim_refresh_cursor_style();
+                return task;
+            },
         }
         self.vim_refresh_cursor_style();
         iced::Task::none()

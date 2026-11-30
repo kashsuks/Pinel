@@ -38,6 +38,9 @@ impl App {
             None => app.restore_last_session_task(),
         };
 
+        // Commands init.lua ran with pinel.commands.run while starting up.
+        let script_task = app.take_script_tasks();
+
         let appearance_task = if app.editor_preferences.follow_system_appearance {
             iced::system::theme().map(Message::SystemAppearanceChanged)
         } else {
@@ -48,6 +51,7 @@ impl App {
             app,
             iced::Task::batch([
                 update_task,
+                script_task,
                 appearance_task,
                 startup_task.chain(iced::Task::done(Message::StartupReady)),
             ]),
