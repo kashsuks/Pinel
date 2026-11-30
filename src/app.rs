@@ -367,6 +367,11 @@ pub struct App {
     system_appearance: Option<iced::theme::Mode>,
     /// Lua runtime `init.lua` ran in, kept for the session.
     script_runtime: Option<scripting::ScriptRuntime>,
+    /// Commands `pinel.commands.run` asked for, run by `take_script_tasks`.
+    pending_script_runs: Vec<String>,
+    /// How many more `pinel.commands.run` calls the current user action may
+    /// make, so a command that runs itself can't loop forever.
+    script_run_budget: u32,
     /// Options `init.lua` set with `pinel.opt`, kept out of preferences.lua.
     script_option_overrides: Vec<crate::config::preferences::ScriptOverride>,
 
@@ -416,6 +421,10 @@ pub struct App {
     #[cfg(feature = "unstable-comet")]
     developer_panel_visible: bool,
 }
+
+/// How many `pinel.commands.run` calls one user action (a key press, a
+/// palette pick, loading `init.lua`) may make in a row.
+const SCRIPT_RUN_BUDGET: u32 = 64;
 
 /// Saved theme names that mean "the default theme": empty, `default`, and
 /// `Custom (init.lua)`, which older versions saved when `init.lua` set a
@@ -623,6 +632,8 @@ impl Default for App {
             last_theme_problem: None,
             system_appearance: None,
             script_runtime: None,
+            pending_script_runs: Vec::new(),
+            script_run_budget: SCRIPT_RUN_BUDGET,
             script_option_overrides: Vec::new(),
 
             wakatime: wakatime::load(),
@@ -832,6 +843,7 @@ impl App {
     /// applies the commands it queued. Returns problems to show the user.
     pub(super) fn run_init_script(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
         let startup_script = scripting::load_startup_script(&self.editor_preferences);
         // Only the unstable-comet developer log reads these.
         #[cfg(not(feature = "unstable-comet"))]
@@ -871,7 +883,103 @@ impl App {
         }
 
         self.script_runtime = startup_script.runtime;
+        let user_commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::user_commands)
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(name, description)| crate::features::command_palette::Command {
+                    name,
+                    description,
+                },
+            )
+            .collect();
+        self.command_palette.set_user_commands(user_commands);
+        scripting::keymap::publish(
+            self.script_runtime
+                .as_ref()
+                .map(scripting::ScriptRuntime::user_keymap)
+                .unwrap_or_default(),
+        );
         problems
+    }
+
+    /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
+    /// function whose queued commands are then applied.
+    pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_binding(index) {
+            Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
+            Ok(scripting::BindingOutcome::Ran) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Err(err) => {
+                // Anything queued before the error still applies.
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the command registered as `name` with `pinel.commands.register`.
+    pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_user_command(name) {
+            Ok(true) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Ok(false) => iced::Task::none(),
+            Err(err) => {
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the commands `pinel.commands.run` queued, returning their tasks.
+    pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
+        let mut tasks = Vec::new();
+        // Running one can queue more; the run budget bounds this.
+        while !self.pending_script_runs.is_empty() {
+            for name in std::mem::take(&mut self.pending_script_runs) {
+                tasks.push(self.execute_palette_command(&name));
+            }
+        }
+        iced::Task::batch(tasks)
+    }
+
+    /// Resets the `pinel.commands.run` budget at the start of a user action.
+    pub(super) fn reset_script_run_budget(&mut self) {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+    }
+
+    /// Applies commands Lua queued since the last call, reporting problems.
+    pub(super) fn apply_queued_script_commands(&mut self) {
+        let commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::take_commands)
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        for command in commands {
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(err);
+            }
+        }
+        if let Some(message) = config_problems_message(&problems) {
+            self.notification = Some(Notification::error(message));
+        }
     }
 
     /// Preferences as they should be written to disk: without options
@@ -911,7 +1019,7 @@ impl App {
     /// Reapplies the theme from preferences, then reruns `init.lua` in a fresh
     /// runtime, so edits to `init.lua` take effect without restarting and
     /// removed lines stop applying.
-    pub(super) fn reload_config(&mut self) {
+    pub(super) fn reload_config(&mut self) -> iced::Task<Message> {
         // Undo what the old init.lua set with pinel.opt, so removed lines stop
         // applying; the new run sets them again.
         let saved = self.preferences_to_save();
@@ -928,6 +1036,7 @@ impl App {
             Some(message) => Notification::error(message),
             None => Notification::success("Config reloaded"),
         });
+        self.take_script_tasks()
     }
 
     /// Applies the theme chosen in preferences: the light or dark theme when
@@ -1355,6 +1464,15 @@ impl App {
             },
             EditorCommand::SetSidebarWidth(width) => {
                 self.set_active_panel_width(width);
+            },
+            EditorCommand::RunCommand(name) => {
+                if self.script_run_budget == 0 {
+                    return Err(format!(
+                        "pinel.commands.run(\"{name}\"): stopped after {SCRIPT_RUN_BUDGET} runs in a row; does a command run itself?"
+                    ));
+                }
+                self.script_run_budget -= 1;
+                self.pending_script_runs.push(name);
             },
             EditorCommand::SetOption { name, value } => {
                 let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)

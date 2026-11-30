@@ -2691,6 +2691,7 @@ impl App {
             },
             Message::CommandPaletteSelect(command_name) => {
                 self.close_command_palette();
+                self.reset_script_run_budget();
                 self.execute_palette_command(&command_name)
             },
             Message::CommandPaletteNavigate(delta) => {
@@ -3367,6 +3368,7 @@ impl App {
                 self.notification = None;
                 iced::Task::none()
             },
+            Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
             Message::ThemeFilesTick => {
                 self.reload_theme_if_changed();
                 iced::Task::none()
