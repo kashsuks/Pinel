@@ -357,8 +357,6 @@ impl App {
     pub(super) fn view_settings_preferences(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        use crate::theme::BUILTIN_THEMES;
-
         let heading = text("Preferences").size(18).color(theme().text_primary);
         let desc = text("Configure editor behavior, formatting, and appearance.")
             .size(TEXT_SM)
@@ -713,11 +711,7 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Center);
 
-        let all_themes: Vec<&str> = {
-            let mut v: Vec<&str> = BUILTIN_THEMES.to_vec();
-            v.push("Custom (theme.lua)");
-            v
-        };
+        let all_themes: Vec<&str> = self.theme_names.iter().map(String::as_str).collect();
 
         let dropdown_trigger = button(
             row![
@@ -822,6 +816,89 @@ impl App {
         ]
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Start);
+
+        let follow_system = self.editor_preferences.follow_system_appearance;
+        let follow_system_row = row![
+            column![
+                text("Match System Appearance").size(TEXT_MD).color(theme().text_muted),
+                text("Switch between a light and a dark theme with your system")
+                    .size(TEXT_XS)
+                    .color(theme().text_muted),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(2)),
+            button(
+                text(if follow_system {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                })
+                .size(TEXT_MD)
+                .color(theme().text_primary)
+            )
+            .on_press(Message::SettingsToggleFollowSystemAppearance)
+            .style(|_theme, _status| button::Style {
+                background: Some(Background::Color(theme().bg_secondary)),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                text_color: theme().text_primary,
+                ..Default::default()
+            })
+            .padding(SETTINGS_CONTROL_PADDING),
+        ]
+        .spacing(SPACE_4)
+        .align_y(iced::Alignment::Center);
+
+        let appearance_picker = |label: &'static str,
+                                 hint: &'static str,
+                                 selected: &str,
+                                 on_select: fn(String) -> Message|
+         -> Element<'_, Message> {
+            row![
+                column![
+                    text(label).size(TEXT_MD).color(theme().text_muted),
+                    text(hint).size(TEXT_XS).color(theme().text_muted),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(2)),
+                iced::widget::pick_list(
+                    self.theme_names.clone(),
+                    Some(selected.to_string()),
+                    on_select,
+                )
+                .text_size(TEXT_MD)
+                .width(Length::Fixed(220.0)),
+            ]
+            .spacing(SPACE_4)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+
+        // While following the system, the light/dark pair replaces the single
+        // theme choice so it's clear which setting is in control.
+        let theme_choice: Element<'_, Message> = if follow_system {
+            column![
+                appearance_picker(
+                    "Light Theme",
+                    "Used when the system is in light mode",
+                    &self.editor_preferences.light_theme_name,
+                    Message::SettingsSelectLightTheme,
+                ),
+                appearance_picker(
+                    "Dark Theme",
+                    "Used when the system is in dark mode",
+                    &self.editor_preferences.dark_theme_name,
+                    Message::SettingsSelectDarkTheme,
+                ),
+            ]
+            .spacing(SPACE_3)
+            .into()
+        } else {
+            theme_row.into()
+        };
 
         let save_btn = button(text("Save Preferences").size(TEXT_MD).color(theme().text_primary))
             .on_press(Message::SettingsSavePreferences)
@@ -931,7 +1008,14 @@ impl App {
                     ..Default::default()
                 }
             ),
-            theme_row,
+            follow_system_row,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                |_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+                    ..Default::default()
+                }
+            ),
+            theme_choice,
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
                 |_theme| container::Style {
                     background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),

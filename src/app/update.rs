@@ -276,7 +276,7 @@ impl App {
         if self.window_size_dirty {
             self.window_size_dirty = false;
             // a failed size save is non-fatal and the next save retries
-            let _ = prefs::save_preferences(&self.editor_preferences);
+            let _ = self.save_preferences();
         }
     }
 
@@ -1889,7 +1889,7 @@ impl App {
             },
             Message::SidebarResizeEnd => {
                 if self.resizing_sidebar {
-                    let _ = prefs::save_preferences(&self.editor_preferences);
+                    let _ = self.save_preferences();
                 }
                 self.resizing_sidebar = false;
                 self.resize_start_x = None;
@@ -2691,6 +2691,7 @@ impl App {
             },
             Message::CommandPaletteSelect(command_name) => {
                 self.close_command_palette();
+                self.reset_script_run_budget();
                 self.execute_palette_command(&command_name)
             },
             Message::CommandPaletteNavigate(delta) => {
@@ -2853,6 +2854,15 @@ impl App {
             Message::SettingsNavigate(section) => {
                 if section == "__toggle_theme_dropdown__" {
                     self.theme_dropdown_open = !self.theme_dropdown_open;
+                    if self.theme_dropdown_open {
+                        // Pick up themes added to ~/.config/pinel/themes since startup.
+                        let (names, warnings) =
+                            crate::config::theme_manager::available_theme_names();
+                        self.theme_names = names;
+                        if let Some(message) = crate::app::config_problems_message(&warnings) {
+                            self.notification = Some(Notification::error(message));
+                        }
+                    }
                 } else {
                     if section == "providers" {
                         self.refresh_providers_key_input();
@@ -2918,6 +2928,37 @@ impl App {
                 self.apply_show_whitespace_to_tabs();
                 iced::Task::none()
             },
+            Message::SettingsToggleFollowSystemAppearance => {
+                self.editor_preferences.follow_system_appearance =
+                    !self.editor_preferences.follow_system_appearance;
+                self.theme_dropdown_open = false;
+                let _ = self.save_preferences();
+                if self.editor_preferences.follow_system_appearance {
+                    iced::system::theme().map(Message::SystemAppearanceChanged)
+                } else {
+                    // Back to the single chosen theme.
+                    let name = self.editor_preferences.theme_name.clone();
+                    self.apply_named_theme(&name);
+                    iced::Task::none()
+                }
+            },
+            Message::SettingsSelectLightTheme(name) => {
+                self.editor_preferences.light_theme_name = name;
+                let _ = self.save_preferences();
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SettingsSelectDarkTheme(name) => {
+                self.editor_preferences.dark_theme_name = name;
+                let _ = self.save_preferences();
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
+            Message::SystemAppearanceChanged(mode) => {
+                self.system_appearance = Some(mode);
+                self.apply_system_appearance_theme();
+                iced::Task::none()
+            },
             Message::SettingsToggleShowBreadcrumbs => {
                 self.editor_preferences.show_breadcrumbs =
                     !self.editor_preferences.show_breadcrumbs;
@@ -2971,7 +3012,7 @@ impl App {
                 iced::Task::none()
             },
             Message::SettingsSavePreferences => {
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 self.apply_indent_style_to_tabs();
                 self.apply_auto_indent_to_tabs();
                 self.apply_show_whitespace_to_tabs();
@@ -2981,27 +3022,36 @@ impl App {
                 iced::Task::none()
             },
             Message::SettingsSelectTheme(name) => {
-                let new_theme = crate::theme::builtin_theme(&name);
+                let Some((new_theme, warnings)) =
+                    crate::config::theme_manager::load_named_theme(&name)
+                else {
+                    self.notification = Some(Notification::error(format!(
+                        "theme \"{name}\" wasn't found"
+                    )));
+                    self.theme_dropdown_open = false;
+                    return iced::Task::none();
+                };
+                self.notification =
+                    crate::app::config_problems_message(&warnings).map(Notification::error);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = name.clone();
                 self.editor_preferences.theme_name = name;
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsReloadTheme => {
                 use crate::config::theme_manager;
-                let (lua_theme, warnings) = theme_manager::load_theme_with_warnings();
+                let (t, warnings) = theme_manager::load_theme_with_warnings();
                 self.notification =
                     crate::app::config_problems_message(&warnings).map(Notification::error);
-                let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
                 crate::theme::set_theme(t);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = "Custom (theme.lua)".to_string();
                 self.editor_preferences.theme_name = "Custom (theme.lua)".to_string();
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsToggleTabDragFloating => {
@@ -3026,7 +3076,7 @@ impl App {
                         "disabled"
                     }
                 ));
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::ToggleLsp => {
@@ -3316,6 +3366,11 @@ impl App {
             },
             Message::DismissNotification => {
                 self.notification = None;
+                iced::Task::none()
+            },
+            Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
+            Message::ThemeFilesTick => {
+                self.reload_theme_if_changed();
                 iced::Task::none()
             },
             Message::LspTick => {
@@ -3663,7 +3718,7 @@ impl App {
                 self.editor_preferences.theme_name = name;
                 self.editor_preferences.vim_mode_enabled = self.startup_vim_mode;
                 self.apply_vim_mode_to_tabs();
-                let _ = crate::config::preferences::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 let run_on_startup = self.startup_run_on_startup;
                 // Off the UI thread: Windows shells out to reg.exe.
                 std::thread::spawn(move || {

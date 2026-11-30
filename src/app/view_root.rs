@@ -270,7 +270,8 @@ fn activity_button<'a>(
     let icon_color = if is_active {
         accent
     } else {
-        iced::Color::from_rgba(1.0, 1.0, 1.0, 0.35)
+        // Reads on light and dark themes alike, unlike a fixed white.
+        theme().text_dim
     };
     let bg = if is_active {
         iced::Color {
