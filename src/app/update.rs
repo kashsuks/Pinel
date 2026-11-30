@@ -2325,13 +2325,10 @@ impl App {
                             Ok(url) if session.local_base_url.as_deref() == Some(url.as_str())
                         )
                     {
-                        self.notification = Some(Notification {
-                            message: format!(
-                                "Choose your {} model again to confirm its server before sending.",
-                                provider.name
-                            ),
-                            shown_at: Instant::now(),
-                        });
+                        self.notification = Some(Notification::error(format!(
+                            "Choose your {} model again to confirm its server before sending.",
+                            provider.name
+                        )));
                         return iced::Task::none();
                     }
                 }
