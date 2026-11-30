@@ -85,6 +85,8 @@ pub enum EditorCommand {
         name: String,
         value: crate::config::preferences::OptionValue,
     },
+    /// `pinel.commands.run(name)`: a built-in or registered command.
+    RunCommand(String),
 }
 
 /// The result of loading `init.lua` at startup or on reload.
@@ -123,6 +125,15 @@ struct KeymapState {
 
 type SharedKeymap = Arc<Mutex<KeymapState>>;
 
+/// A command registered with `pinel.commands.register`.
+struct UserCommand {
+    name: String,
+    description: String,
+    function: mlua::RegistryKey,
+}
+
+type SharedCommands = Arc<Mutex<Vec<UserCommand>>>;
+
 /// What running a keymap binding asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingOutcome {
@@ -146,6 +157,7 @@ pub struct ScriptRuntime {
     queue: CommandQueue,
     options: OptionSnapshot,
     keymap: SharedKeymap,
+    commands: SharedCommands,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -161,13 +173,42 @@ impl ScriptRuntime {
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
-        install_api(&lua, &queue, &options, &keymap).map_err(|e| lua_error_message(&e))?;
+        let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
+        install_api(&lua, &queue, &options, &keymap, &commands)
+            .map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
             options,
             keymap,
+            commands,
         })
+    }
+
+    /// Name and description of every registered command, in order.
+    pub fn user_commands(&self) -> Vec<(String, String)> {
+        self.commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|c| (c.name.clone(), c.description.clone()))
+            .collect()
+    }
+
+    /// Calls the registered command `name`. Returns `Ok(false)` if there's no
+    /// such command; its queued commands are then in
+    /// [`take_commands`](Self::take_commands).
+    pub fn run_user_command(&self, name: &str) -> Result<bool, String> {
+        let commands = self.commands.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(command) = commands.iter().find(|c| c.name == name) else {
+            return Ok(false);
+        };
+        let function: mlua::Function =
+            self.lua.registry_value(&command.function).map_err(|e| lua_error_message(&e))?;
+        // Release the lock: the command may register or list commands itself.
+        drop(commands);
+        function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
+        Ok(true)
     }
 
     /// The keymap `pinel.keymap` built, for [`keymap::publish`].
@@ -344,19 +385,27 @@ fn lookup_option(
     })
 }
 
-/// A command name `pinel.keymap` can bind, or a Lua error suggesting the
-/// closest one.
-fn check_command_name(lua: &Lua, name: &str) -> LuaResult<()> {
+/// A command name that can be run or bound (built-in or registered), or a
+/// Lua error suggesting the closest one.
+fn check_command_name(lua: &Lua, name: &str, commands: &SharedCommands) -> LuaResult<()> {
     use crate::features::command_palette::RUNNABLE_COMMANDS;
-    if RUNNABLE_COMMANDS.contains(&name) {
+    let registered: Vec<String> = commands
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    if RUNNABLE_COMMANDS.contains(&name) || registered.iter().any(|c| c == name) {
         return Ok(());
     }
     let guess = RUNNABLE_COMMANDS
         .iter()
+        .map(|c| (*c).to_string())
+        .chain(registered)
         .map(|c| {
             (
                 crate::theme::edit_distance(&name.to_lowercase(), &c.to_lowercase()),
-                *c,
+                c,
             )
         })
         .filter(|(d, _)| *d <= 3)
@@ -372,10 +421,16 @@ fn check_command_name(lua: &Lua, name: &str) -> LuaResult<()> {
 
 /// Installs `pinel.keymap.set(chord, command_or_function)` and
 /// `pinel.keymap.del(chord)`.
-fn install_keymap(lua: &Lua, pinel: &mlua::Table, keymap: &SharedKeymap) -> LuaResult<()> {
+fn install_keymap(
+    lua: &Lua,
+    pinel: &mlua::Table,
+    keymap: &SharedKeymap,
+    commands: &SharedCommands,
+) -> LuaResult<()> {
     let table = lua.create_table()?;
 
     let state = Arc::clone(keymap);
+    let known = Arc::clone(commands);
     table.set(
         "set",
         lua.create_function(move |lua, (chord, action): (String, Value)| {
@@ -383,7 +438,7 @@ fn install_keymap(lua: &Lua, pinel: &mlua::Table, keymap: &SharedKeymap) -> LuaR
             let action = match action {
                 Value::String(name) => {
                     let name = name.to_str()?.to_string();
-                    check_command_name(lua, &name)?;
+                    check_command_name(lua, &name, &known)?;
                     BindingAction::Command(name)
                 },
                 Value::Function(function) => {
@@ -421,16 +476,76 @@ fn install_keymap(lua: &Lua, pinel: &mlua::Table, keymap: &SharedKeymap) -> LuaR
     pinel.set("keymap", table)
 }
 
+/// Installs `pinel.commands.register(name, function, description?)` and
+/// `pinel.commands.run(name)`.
+fn install_commands(
+    lua: &Lua,
+    pinel: &mlua::Table,
+    queue: &CommandQueue,
+    commands: &SharedCommands,
+) -> LuaResult<()> {
+    let table = lua.create_table()?;
+
+    let registry = Arc::clone(commands);
+    table.set(
+        "register",
+        lua.create_function(
+            move |lua, (name, function, description): (String, mlua::Function, Option<String>)| {
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return Err(located_error(lua, "a command needs a name"));
+                }
+                if crate::features::command_palette::RUNNABLE_COMMANDS.contains(&name.as_str()) {
+                    return Err(located_error(
+                        lua,
+                        format!("\"{name}\" is a built-in command; pick another name"),
+                    ));
+                }
+                let command = UserCommand {
+                    name: name.clone(),
+                    description: description.unwrap_or_default(),
+                    function: lua.create_registry_value(function)?,
+                };
+                let mut registry = registry.lock().unwrap_or_else(|e| e.into_inner());
+                // Registering a name again replaces it, so reloading is harmless.
+                match registry.iter_mut().find(|c| c.name == name) {
+                    Some(existing) => *existing = command,
+                    None => registry.push(command),
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
+    let known = Arc::clone(commands);
+    let queue = Arc::clone(queue);
+    table.set(
+        "run",
+        lua.create_function(move |lua, name: String| {
+            check_command_name(lua, &name, &known)?;
+            queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(EditorCommand::RunCommand(name));
+            Ok(())
+        })?,
+    )?;
+
+    pinel.set("commands", table)
+}
+
 /// Installs the global `pinel` table.
 fn install_api(
     lua: &Lua,
     queue: &CommandQueue,
     options: &OptionSnapshot,
     keymap: &SharedKeymap,
+    commands: &SharedCommands,
 ) -> LuaResult<()> {
     let pinel = lua.create_table()?;
     install_opt(lua, &pinel, queue, options)?;
-    install_keymap(lua, &pinel, keymap)?;
+    install_keymap(lua, &pinel, keymap, commands)?;
+    install_commands(lua, &pinel, queue, commands)?;
     let theme = lua.create_table()?;
     let ui = lua.create_table()?;
 
@@ -689,6 +804,90 @@ mod tests {
         assert!(err.contains("vim_mode must be true or false"), "{err}");
         let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
         assert!(err.contains("theme can't be set to a table"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_commands_register_and_run_user_command() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.commands.register("My: Hide Sidebar", function() pinel.ui.show_sidebar(false) end, "Hide it")"#,
+            "init.lua",
+        )?;
+        assert_eq!(
+            runtime.user_commands(),
+            vec![("My: Hide Sidebar".to_string(), "Hide it".to_string())]
+        );
+        assert!(runtime.run_user_command("My: Hide Sidebar")?);
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::SetSidebarVisible(false)]
+        ));
+        assert!(!runtime.run_user_command("Nope")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_commands_register_again_replaces() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.commands.register("X", function() end)
+               pinel.commands.register("X", function() end, "second")"#,
+            "init.lua",
+        )?;
+        assert_eq!(
+            runtime.user_commands(),
+            vec![("X".to_string(), "second".to_string())]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_commands_register_rejects_builtin_name() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        let err = runtime
+            .run(
+                r#"pinel.commands.register("Save File", function() end)"#,
+                "init.lua",
+            )
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("is a built-in command"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_commands_run_queues_builtin_and_registered() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.commands.register("Mine", function() end)
+               pinel.commands.run("Toggle Terminal")
+               pinel.commands.run("Mine")"#,
+            "init.lua",
+        )?;
+        let commands = runtime.take_commands();
+        assert!(matches!(commands.as_slice(),
+            [EditorCommand::RunCommand(a), EditorCommand::RunCommand(b)] if a == "Toggle Terminal" && b == "Mine"));
+        let err = runtime
+            .run(r#"pinel.commands.run("Mien")"#, "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("did you mean \"Mine\"?"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_keymap_can_bind_registered_command() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.commands.register("Mine", function() end)
+               pinel.keymap.set("ctrl+m", "Mine")"#,
+            "init.lua",
+        )?;
+        assert_eq!(
+            runtime.run_binding(0)?,
+            BindingOutcome::RunCommand("Mine".into())
+        );
         Ok(())
     }
 
