@@ -363,6 +363,8 @@ pub struct App {
     /// Message of the last theme reload problem shown, so a clean reload can
     /// clear it.
     last_theme_problem: Option<String>,
+    /// The operating system's appearance, once known.
+    system_appearance: Option<iced::theme::Mode>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -608,6 +610,7 @@ impl Default for App {
             theme_names: crate::config::theme_manager::available_theme_names().0,
             theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
             last_theme_problem: None,
+            system_appearance: None,
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -851,6 +854,40 @@ impl App {
         if let Some(message) = config_problems_message(&problems) {
             self.last_theme_problem = Some(message.clone());
             self.notification = Some(Notification::error(message));
+        }
+    }
+
+    /// Switches to the theme called `name` (built-in, user theme or
+    /// `theme.lua`), showing any problems. Returns `false`, leaving the theme
+    /// alone, if there's no such theme.
+    pub(super) fn apply_named_theme(&mut self, name: &str) -> bool {
+        let Some((colors, warnings)) = crate::config::theme_manager::load_named_theme(name) else {
+            self.notification = Some(Notification::error(format!(
+                "theme \"{name}\" wasn't found"
+            )));
+            return false;
+        };
+        crate::theme::set_theme(colors);
+        self.apply_editor_theme_to_tabs();
+        self.active_theme_name = name.to_string();
+        if let Some(message) = config_problems_message(&warnings) {
+            self.notification = Some(Notification::error(message));
+        }
+        true
+    }
+
+    /// Applies the light or dark theme for the current system appearance,
+    /// if following it is on and the appearance is known.
+    pub(super) fn apply_system_appearance_theme(&mut self) {
+        if !self.editor_preferences.follow_system_appearance {
+            return;
+        }
+        let Some(mode) = self.system_appearance else {
+            return;
+        };
+        let name = self.editor_preferences.theme_for_appearance(mode).to_string();
+        if name != self.active_theme_name {
+            self.apply_named_theme(&name);
         }
     }
 

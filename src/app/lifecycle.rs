@@ -38,10 +38,17 @@ impl App {
             None => app.restore_last_session_task(),
         };
 
+        let appearance_task = if app.editor_preferences.follow_system_appearance {
+            iced::system::theme().map(Message::SystemAppearanceChanged)
+        } else {
+            iced::Task::none()
+        };
+
         (
             app,
             iced::Task::batch([
                 update_task,
+                appearance_task,
                 startup_task.chain(iced::Task::done(Message::StartupReady)),
             ]),
         )
