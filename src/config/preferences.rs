@@ -319,6 +319,36 @@ impl OptionKind {
     }
 }
 
+/// An option `init.lua` set with `pinel.opt`: the value from the
+/// preferences file before, and the value the script set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptOverride {
+    /// Option name.
+    pub name: String,
+    /// Value from `preferences.lua` before the script changed it.
+    pub file_value: OptionValue,
+    /// Value the script set.
+    pub script_value: OptionValue,
+}
+
+/// The preferences to write to disk: `effective` with every option a script
+/// set put back to its file value, so `init.lua` settings stay in
+/// `init.lua`. An option changed again since (e.g. in Settings) no longer
+/// equals its script value and is saved as is.
+pub fn preferences_to_save(
+    effective: &EditorPreferences,
+    overrides: &[ScriptOverride],
+) -> EditorPreferences {
+    let mut saved = effective.clone();
+    for o in overrides {
+        if effective.get_option(&o.name).as_ref() == Some(&o.script_value) {
+            // Same type as before, so this can't fail; ignore if it somehow does.
+            let _ = saved.set_option(&o.name, o.file_value.clone());
+        }
+    }
+    saved
+}
+
 /// The spec for option `name`.
 pub fn option_spec(name: &str) -> Option<&'static OptionSpec> {
     OPTIONS.iter().find(|o| o.name == name)
@@ -1023,6 +1053,42 @@ mod tests {
         assert_eq!(
             prefs.editor_font_size,
             EditorPreferences::default().editor_font_size
+        );
+    }
+
+    #[test]
+    fn test_preferences_to_save_restores_script_values() -> Result<(), String> {
+        let mut effective = EditorPreferences::default();
+        effective.set_option("theme", OptionValue::Text("Nord".into()))?;
+        effective.set_option("font_size", OptionValue::Number(20.0))?;
+        let overrides = vec![
+            ScriptOverride {
+                name: "theme".into(),
+                file_value: OptionValue::Text("Pinel Blueberry Dark".into()),
+                script_value: OptionValue::Text("Nord".into()),
+            },
+            ScriptOverride {
+                name: "font_size".into(),
+                file_value: OptionValue::Number(16.0),
+                script_value: OptionValue::Number(18.0),
+            },
+        ];
+        let saved = preferences_to_save(&effective, &overrides);
+        // theme still has the script's value, so the file value is saved
+        assert_eq!(saved.theme_name, "Pinel Blueberry Dark");
+        // font_size was changed again (20, not the script's 18), so it's kept
+        assert_eq!(saved.editor_font_size, 20.0);
+        // the in-memory preferences are untouched
+        assert_eq!(effective.theme_name, "Nord");
+        Ok(())
+    }
+
+    #[test]
+    fn test_preferences_to_save_without_overrides_is_unchanged() {
+        let prefs = EditorPreferences::default();
+        assert_eq!(
+            preferences_to_save(&prefs, &[]).theme_name,
+            prefs.theme_name
         );
     }
 }
