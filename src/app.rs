@@ -17,7 +17,7 @@ use iced::{
     },
     window, Background, Color, Element, Length, Subscription,
 };
-use iced_code_editor::CodeEditor;
+use iced_code_editor::{CodeEditor, Message as EditorMessage};
 use iced_term::Terminal as IcedTerminal;
 
 use crate::{
@@ -367,8 +367,8 @@ pub struct App {
     system_appearance: Option<iced::theme::Mode>,
     /// Lua runtime `init.lua` ran in, kept for the session.
     script_runtime: Option<scripting::ScriptRuntime>,
-    /// Commands `pinel.commands.run` asked for, run by `take_script_tasks`.
-    pending_script_runs: Vec<String>,
+    /// What scripts asked for, in order, carried out by `take_script_tasks`.
+    pending_script_actions: Vec<ScriptAction>,
     /// How many more `pinel.commands.run` calls the current user action may
     /// make, so a command that runs itself can't loop forever.
     script_run_budget: u32,
@@ -470,6 +470,25 @@ pub(crate) fn diff_events(
         ));
     }
     events
+}
+
+/// Something a script asked for that needs the app's update loop.
+#[derive(Debug)]
+pub(crate) enum ScriptAction {
+    /// Run a command by name (`pinel.commands.run`).
+    Run(String),
+    /// Handle a message (editor edits, opening a file).
+    Send(Message),
+}
+
+/// The editor message that puts `text` in place of the selection: a paste,
+/// or a delete when `text` is empty.
+fn paste_or_delete(text: String) -> EditorMessage {
+    if text.is_empty() {
+        EditorMessage::DeleteSelection
+    } else {
+        EditorMessage::Paste(text)
+    }
 }
 
 /// How many `pinel.commands.run` calls one user action (a key press, a
@@ -682,7 +701,7 @@ impl Default for App {
             last_theme_problem: None,
             system_appearance: None,
             script_runtime: None,
-            pending_script_runs: Vec::new(),
+            pending_script_actions: Vec::new(),
             script_run_budget: SCRIPT_RUN_BUDGET,
             script_run_budget_reset_at: Instant::now(),
             pending_events: Vec::new(),
@@ -963,6 +982,7 @@ impl App {
     /// function whose queued commands are then applied.
     pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
         self.reset_script_run_budget();
+        self.refresh_script_buffer();
         let Some(runtime) = &self.script_runtime else {
             return iced::Task::none();
         };
@@ -983,6 +1003,7 @@ impl App {
 
     /// Runs the command registered as `name` with `pinel.commands.register`.
     pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
+        self.refresh_script_buffer();
         let Some(runtime) = &self.script_runtime else {
             return iced::Task::none();
         };
@@ -998,6 +1019,52 @@ impl App {
                 iced::Task::none()
             },
         }
+    }
+
+    /// `Ok` if an editor tab is active, for `pinel.buffer` edits.
+    fn require_active_editor(&self) -> Result<(), String> {
+        match self.active_tab.and_then(|i| self.tabs.get(i)) {
+            Some(Tab {
+                kind: TabKind::Editor { .. },
+                ..
+            }) => Ok(()),
+            _ => Err("no file is open in the editor".to_string()),
+        }
+    }
+
+    /// Queues `message` for the active editor, going through the same path
+    /// as typing so undo, autosave and LSP all see it.
+    fn send_to_editor(&mut self, message: EditorMessage) {
+        self.pending_script_actions
+            .push(ScriptAction::Send(Message::CodeEditorEvent(message)));
+    }
+
+    /// Gives the script runtime the active editor's text, cursor and
+    /// selection before Lua runs, for `pinel.buffer.current()`.
+    pub(super) fn refresh_script_buffer(&self) {
+        let Some(runtime) = &self.script_runtime else {
+            return;
+        };
+        let snapshot = self.active_tab.and_then(|i| self.tabs.get(i)).and_then(|tab| {
+            let TabKind::Editor { code_editor, .. } = &tab.kind else {
+                return None;
+            };
+            let (line, column) = code_editor.cursor_position();
+            Some(scripting::BufferSnapshot {
+                path: tab.path.is_absolute().then(|| tab.path.clone()),
+                name: tab.name.clone(),
+                language: tab
+                    .path
+                    .extension()
+                    .map(|e| e.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                text: code_editor.content(),
+                line: line + 1,
+                column: column + 1,
+                selection: code_editor.selected_text().unwrap_or_default(),
+            })
+        });
+        runtime.set_buffer(snapshot);
     }
 
     /// Whether `init.lua` registered any `pinel.on` handler.
@@ -1064,6 +1131,7 @@ impl App {
             return iced::Task::none();
         }
         let events = std::mem::take(&mut self.pending_events);
+        self.refresh_script_buffer();
         let mut errors = Vec::new();
         if let Some(runtime) = &self.script_runtime {
             for (event, payload) in &events {
@@ -1081,9 +1149,14 @@ impl App {
     pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
         let mut tasks = Vec::new();
         // Running one can queue more; the run budget bounds this.
-        while !self.pending_script_runs.is_empty() {
-            for name in std::mem::take(&mut self.pending_script_runs) {
-                tasks.push(self.execute_palette_command(&name));
+        while !self.pending_script_actions.is_empty() {
+            for action in std::mem::take(&mut self.pending_script_actions) {
+                tasks.push(match action {
+                    ScriptAction::Run(name) => self.execute_palette_command(&name),
+                    // Straight to the handler, not `update`, so event handlers
+                    // aren't re-entered; `update` raises events afterwards.
+                    ScriptAction::Send(message) => self.update_message(message),
+                });
             }
         }
         iced::Task::batch(tasks)
@@ -1606,7 +1679,31 @@ impl App {
                     ));
                 }
                 self.script_run_budget -= 1;
-                self.pending_script_runs.push(name);
+                self.pending_script_actions.push(ScriptAction::Run(name));
+            },
+            EditorCommand::InsertText { text, at } => {
+                self.require_active_editor()?;
+                if let Some((line, column)) = at {
+                    self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+                }
+                self.send_to_editor(paste_or_delete(text));
+            },
+            EditorCommand::ReplaceAllText(text) => {
+                self.require_active_editor()?;
+                self.send_to_editor(EditorMessage::SelectAll);
+                self.send_to_editor(paste_or_delete(text));
+            },
+            EditorCommand::GotoPosition { line, column } => {
+                self.require_active_editor()?;
+                self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+            },
+            EditorCommand::OpenPath(path) => {
+                // Relative paths are relative to the open folder.
+                let path = match (&self.file_tree, path.is_relative()) {
+                    (Some(tree), true) => tree.root.join(path),
+                    _ => path,
+                };
+                self.pending_script_actions.push(ScriptAction::Send(Message::FileClicked(path)));
             },
             EditorCommand::SetOption { name, value } => {
                 let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)

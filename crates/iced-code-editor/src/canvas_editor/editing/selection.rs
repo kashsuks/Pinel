@@ -17,6 +17,12 @@ impl CodeEditor {
         self.cursors.primary().selection_range()
     }
 
+    /// Returns the text selected by the primary cursor, or `None` when
+    /// nothing is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        self.get_selected_text()
+    }
+
     /// Returns the selected text of the primary cursor as a string.
     pub(crate) fn get_selected_text(&self) -> Option<String> {
         let (start, end) = self.get_selection_range()?;

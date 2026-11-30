@@ -655,7 +655,7 @@ impl App {
         }
     }
 
-    fn update_message(&mut self, message: Message) -> iced::Task<Message> {
+    pub(super) fn update_message(&mut self, message: Message) -> iced::Task<Message> {
         match message {
             Message::ModifierStateChanged(modifiers) => {
                 self.modifier_state = modifiers;
