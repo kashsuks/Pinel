@@ -1,5 +1,26 @@
-/// Command Palette - VS Code-style overlay command palette (Cmd+Shift+P)
-/// Ported from pinel's command_palette.rs, adapted for iced.
+//! Command Palette - VS Code-style overlay command palette (Cmd+Shift+P)
+//! Ported from pinel's command_palette.rs, adapted for iced.
+
+/// Every command name `App::execute_palette_command` runs. Keymaps and
+/// scripts can only name these (plus commands scripts register).
+pub const RUNNABLE_COMMANDS: &[&str] = &[
+    "Toggle Sidebar",
+    "Open File",
+    "Open Folder",
+    "Toggle Terminal",
+    "Find and Replace",
+    "Toggle Comment",
+    "New File",
+    "Save File",
+    "Close Tab",
+    "Settings",
+    "Theme",
+    "Save As",
+    "Toggle Fullscreen",
+    "Render Markdown",
+    "Go to Definition",
+    "Reload Config",
+];
 
 #[derive(Clone, Debug)]
 pub struct Command {
@@ -125,6 +146,26 @@ impl CommandPalette {
                 .filter(|cmd| cmd.name.to_lowercase().contains(&input_lower))
                 .cloned()
                 .collect();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_runnable_commands_cover_palette_entries() {
+        // "Quit" is listed in the palette but not handled yet.
+        for command in CommandPalette::commands_for(true) {
+            if command.name == "Quit" {
+                continue;
+            }
+            assert!(
+                RUNNABLE_COMMANDS.contains(&command.name.as_str()),
+                "{} is in the palette but not in RUNNABLE_COMMANDS",
+                command.name
+            );
         }
     }
 }
