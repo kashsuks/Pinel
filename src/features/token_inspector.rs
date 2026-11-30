@@ -173,7 +173,10 @@ mod tests {
                 ),
             ] {
                 let grammar = SYNTAX_SET.find_syntax_by_extension(ext).ok_or("missing grammar")?;
-                let mut highlighter = HighlightLines::new(grammar, &theme.syntax_theme);
+                let mut editor = iced_code_editor::CodeEditor::new(text, ext);
+                crate::theme::apply_editor_theme(&mut editor, &theme);
+                let canvas_theme = editor.syntax_theme().ok_or("canvas theme not applied")?;
+                let mut highlighter = HighlightLines::new(grammar, canvas_theme);
                 for (line, source) in text.split_inclusive('\n').enumerate() {
                     let spans = highlighter.highlight_line(source, &SYNTAX_SET)?;
                     let mut column = 0;
