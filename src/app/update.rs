@@ -487,6 +487,11 @@ impl App {
         }
         self.lsp_diagnostics.remove(&path);
         self.lsp_server_keys.remove(&path);
+        // Servers are shared by every tab in a project, so one only stops
+        // when the last tab using it closes.
+        self.lsp.stop_unused_servers(
+            self.lsp_server_keys.iter().map(|(path, key)| (*key, path.parent())),
+        );
         self.tab_drag_index = None;
         self.tab_drag_target = None;
         self.tab_pointer_press = None;
@@ -3105,6 +3110,7 @@ impl App {
                     }
                 ));
                 if !self.lsp_enabled {
+                    self.lsp.stop_all_servers();
                     self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                     self.pending_hover_request = None;
                 }
