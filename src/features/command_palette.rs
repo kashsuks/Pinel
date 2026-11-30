@@ -20,6 +20,7 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Render Markdown",
     "Go to Definition",
     "Reload Config",
+    "Manage Plugins",
 ];
 
 #[derive(Clone, Debug)]
@@ -104,6 +105,10 @@ impl CommandPalette {
             Command {
                 name: "Reload Config".to_string(),
                 description: "Rerun init.lua and reapply your theme".to_string(),
+            },
+            Command {
+                name: "Manage Plugins".to_string(),
+                description: "Enable, disable and approve plugins".to_string(),
             },
             Command {
                 name: "Go to Definition".to_string(),
