@@ -372,6 +372,11 @@ pub struct App {
     /// How many more `pinel.commands.run` calls the current user action may
     /// make, so a command that runs itself can't loop forever.
     script_run_budget: u32,
+    /// When `script_run_budget` was last refilled. It refills after a second,
+    /// so loops through event handlers stop but normal use never runs out.
+    script_run_budget_reset_at: Instant,
+    /// `pinel.on` events waiting to be sent to handlers after this message.
+    pending_events: Vec<(&'static str, scripting::EventPayload)>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -418,6 +423,48 @@ pub struct App {
     developer_logs: VecDeque<(Instant, String)>,
     #[cfg(feature = "unstable-comet")]
     developer_panel_visible: bool,
+}
+
+/// Open files, active file and theme, compared before and after each message
+/// to raise `pinel.on` events.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct EventSnapshot {
+    /// Files open in editor tabs.
+    pub files: Vec<PathBuf>,
+    /// File in the active tab.
+    pub active: Option<PathBuf>,
+    /// Active theme name.
+    pub theme: String,
+}
+
+/// Events implied by going from `before` to `after`: files closed, then
+/// opened, then a change of active tab and of theme.
+pub(crate) fn diff_events(
+    before: &EventSnapshot,
+    after: &EventSnapshot,
+) -> Vec<(&'static str, scripting::EventPayload)> {
+    use scripting::EventPayload;
+    let mut events = Vec::new();
+    for path in before.files.iter().filter(|p| !after.files.contains(p)) {
+        events.push(("buffer_close", EventPayload::buffer(path)));
+    }
+    for path in after.files.iter().filter(|p| !before.files.contains(p)) {
+        events.push(("buffer_open", EventPayload::buffer(path)));
+    }
+    if before.active != after.active {
+        let payload =
+            after.active.as_deref().map(EventPayload::buffer).unwrap_or(EventPayload::None);
+        events.push(("tab_changed", payload));
+    }
+    if before.theme != after.theme {
+        events.push((
+            "theme_changed",
+            EventPayload::Theme {
+                name: after.theme.clone(),
+            },
+        ));
+    }
+    events
 }
 
 /// How many `pinel.commands.run` calls one user action (a key press, a
@@ -632,6 +679,8 @@ impl Default for App {
             script_runtime: None,
             pending_script_runs: Vec::new(),
             script_run_budget: SCRIPT_RUN_BUDGET,
+            script_run_budget_reset_at: Instant::now(),
+            pending_events: Vec::new(),
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -840,7 +889,7 @@ impl App {
     /// applies the commands it queued. Returns problems to show the user.
     pub(super) fn run_init_script(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
-        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        self.reset_script_run_budget();
         let startup_script = scripting::load_startup_script(&self.editor_preferences);
         // Only the unstable-comet developer log reads these.
         #[cfg(not(feature = "unstable-comet"))]
@@ -906,7 +955,7 @@ impl App {
     /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
     /// function whose queued commands are then applied.
     pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
-        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        self.reset_script_run_budget();
         let Some(runtime) = &self.script_runtime else {
             return iced::Task::none();
         };
@@ -944,6 +993,56 @@ impl App {
         }
     }
 
+    /// Whether `init.lua` registered any `pinel.on` handler.
+    pub(super) fn has_event_handlers(&self) -> bool {
+        self.script_runtime.as_ref().is_some_and(scripting::ScriptRuntime::has_handlers)
+    }
+
+    /// The state `pinel.on` events are worked out from.
+    pub(super) fn event_snapshot(&self) -> EventSnapshot {
+        EventSnapshot {
+            files: self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.kind, TabKind::Editor { .. }) && tab.path.is_absolute())
+                .map(|tab| tab.path.clone())
+                .collect(),
+            active: self
+                .active_tab
+                .and_then(|idx| self.tabs.get(idx))
+                .filter(|tab| tab.path.is_absolute())
+                .map(|tab| tab.path.clone()),
+            theme: self.active_theme_name.clone(),
+        }
+    }
+
+    /// Queues an event for `pinel.on` handlers, if any are listening.
+    pub(super) fn queue_event(&mut self, event: &'static str, payload: scripting::EventPayload) {
+        if self.has_event_handlers() {
+            self.pending_events.push((event, payload));
+        }
+    }
+
+    /// Sends queued events to their handlers, applies what the handlers
+    /// asked for, and shows handler errors.
+    pub(super) fn emit_pending_events(&mut self) -> iced::Task<Message> {
+        if self.pending_events.is_empty() {
+            return iced::Task::none();
+        }
+        let events = std::mem::take(&mut self.pending_events);
+        let mut errors = Vec::new();
+        if let Some(runtime) = &self.script_runtime {
+            for (event, payload) in &events {
+                errors.extend(runtime.emit(event, payload));
+            }
+        }
+        self.apply_queued_script_commands();
+        if let Some(message) = config_problems_message(&errors) {
+            self.notification = Some(Notification::error(message));
+        }
+        self.take_script_tasks()
+    }
+
     /// Runs the commands `pinel.commands.run` queued, returning their tasks.
     pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
         let mut tasks = Vec::new();
@@ -959,6 +1058,7 @@ impl App {
     /// Resets the `pinel.commands.run` budget at the start of a user action.
     pub(super) fn reset_script_run_budget(&mut self) {
         self.script_run_budget = SCRIPT_RUN_BUDGET;
+        self.script_run_budget_reset_at = Instant::now();
     }
 
     /// Applies commands Lua queued since the last call, reporting problems.
@@ -1439,6 +1539,9 @@ impl App {
                 self.set_active_panel_width(width);
             },
             EditorCommand::RunCommand(name) => {
+                if self.script_run_budget_reset_at.elapsed() >= Duration::from_secs(1) {
+                    self.reset_script_run_budget();
+                }
                 if self.script_run_budget == 0 {
                     return Err(format!(
                         "pinel.commands.run(\"{name}\"): stopped after {SCRIPT_RUN_BUDGET} runs in a row; does a command run itself?"
@@ -1477,6 +1580,56 @@ mod tests {
         let message = config_problems_message(&problems).unwrap_or_default();
         assert_eq!(message.lines().count(), 6);
         assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    fn snapshot(files: &[&str], active: Option<&str>, theme: &str) -> EventSnapshot {
+        EventSnapshot {
+            files: files.iter().map(PathBuf::from).collect(),
+            active: active.map(PathBuf::from),
+            theme: theme.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_diff_events_open_close_and_switch() {
+        let before = snapshot(&["/p/a.rs", "/p/b.rs"], Some("/p/a.rs"), "Nord");
+        let after = snapshot(&["/p/b.rs", "/p/c.md"], Some("/p/c.md"), "Nord");
+        let events: Vec<&str> = diff_events(&before, &after).into_iter().map(|(e, _)| e).collect();
+        assert_eq!(events, vec!["buffer_close", "buffer_open", "tab_changed"]);
+    }
+
+    #[test]
+    fn test_diff_events_payloads() {
+        let before = snapshot(&[], None, "Nord");
+        let after = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Ayu Dark");
+        let events = diff_events(&before, &after);
+        assert_eq!(
+            events[0].1,
+            scripting::EventPayload::buffer(std::path::Path::new("/p/a.rs"))
+        );
+        assert_eq!(
+            events[2],
+            (
+                "theme_changed",
+                scripting::EventPayload::Theme {
+                    name: "Ayu Dark".to_string()
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn test_diff_events_closing_last_tab_reports_no_active_file() {
+        let before = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Nord");
+        let after = snapshot(&[], None, "Nord");
+        let events = diff_events(&before, &after);
+        assert_eq!(events[1], ("tab_changed", scripting::EventPayload::None));
+    }
+
+    #[test]
+    fn test_diff_events_nothing_changed() {
+        let s = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Nord");
+        assert!(diff_events(&s, &s).is_empty());
     }
 
     #[test]
