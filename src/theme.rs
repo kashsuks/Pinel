@@ -739,7 +739,7 @@ pub fn closest_token(name: &str) -> Option<&'static str> {
 /// Edit distance between `a` and `b`, by characters: insertions, deletions,
 /// substitutions and swaps of two neighbouring characters each count as one
 /// (optimal string alignment distance).
-fn edit_distance(a: &str, b: &str) -> usize {
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
