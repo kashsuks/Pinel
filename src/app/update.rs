@@ -2872,6 +2872,9 @@ impl App {
                     if section == "providers" {
                         self.refresh_providers_key_input();
                     }
+                    if section == "plugins" {
+                        self.refresh_plugin_listing();
+                    }
                     self.settings_section = section;
                     self.theme_dropdown_open = false;
                 }
@@ -3374,7 +3377,8 @@ impl App {
                 iced::Task::none()
             },
             Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
-            Message::StatusItemClicked(id) => self.click_status_item(id),
+            Message::StatusItemClicked(host, id) => self.click_status_item(host, id),
+            Message::SettingsTogglePlugin(id) => self.toggle_plugin(&id),
             Message::ThemeFilesTick => {
                 self.reload_theme_if_changed();
                 iced::Task::none()

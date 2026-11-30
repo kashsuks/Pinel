@@ -376,8 +376,16 @@ pub struct App {
     last_theme_problem: Option<String>,
     /// The operating system's appearance, once known.
     system_appearance: Option<iced::theme::Mode>,
-    /// Lua runtime `init.lua` ran in, kept for the session.
-    script_runtime: Option<scripting::ScriptRuntime>,
+    /// Lua runtimes kept for the session: the user's `init.lua` first, then
+    /// each enabled plugin.
+    script_hosts: Vec<ScriptHost>,
+    /// For each published keymap binding: (host index, binding index).
+    keymap_targets: Vec<(usize, usize)>,
+    /// Plugins found on disk and whether each loaded, for Settings.
+    plugin_listing: Vec<(
+        crate::config::plugins::PluginInfo,
+        crate::config::plugins::PluginStatus,
+    )>,
     /// What scripts asked for, in order, carried out by `take_script_tasks`.
     pending_script_actions: Vec<ScriptAction>,
     /// How many more `pinel.commands.run` calls the current user action may
@@ -481,6 +489,14 @@ pub(crate) fn diff_events(
         ));
     }
     events
+}
+
+/// A Lua runtime and whose script it runs.
+pub(crate) struct ScriptHost {
+    /// `init.lua`, or the plugin's name; prefixes problems it causes.
+    pub label: String,
+    /// The runtime, kept for the session.
+    pub runtime: scripting::ScriptRuntime,
 }
 
 /// Something a script asked for that needs the app's update loop.
@@ -711,7 +727,9 @@ impl Default for App {
             theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
             last_theme_problem: None,
             system_appearance: None,
-            script_runtime: None,
+            script_hosts: Vec::new(),
+            keymap_targets: Vec::new(),
+            plugin_listing: Vec::new(),
             pending_script_actions: Vec::new(),
             script_run_budget: SCRIPT_RUN_BUDGET,
             script_run_budget_reset_at: Instant::now(),
@@ -953,40 +971,131 @@ impl App {
             }
         }
 
-        if let Some(error) = &startup_script.error {
-            problems.push(error.clone());
+        // Then every enabled plugin, each in its own sandboxed runtime.
+        use crate::config::plugins::{self, PluginStatus};
+        let mut loads = vec![("init.lua".to_string(), startup_script)];
+        let settings = plugins::load_plugin_settings();
+        let mut listing = Vec::new();
+        for info in plugins::discover_plugins() {
+            let status =
+                plugins::plugin_status(&info, &settings, crate::features::updater::CURRENT_VERSION);
+            if status == PluginStatus::Enabled {
+                let load = scripting::load_plugin(
+                    &info.dir,
+                    &info.id,
+                    &info.permissions,
+                    &self.editor_preferences,
+                );
+                loads.push((info.name.clone(), load));
+            } else if let PluginStatus::NeedsApproval(missing) = &status {
+                let names: Vec<&str> = missing.iter().map(scripting::Permission::name).collect();
+                problems.push(format!(
+                    "{}: not loaded; it now asks for {} (approve it in Settings › Plugins)",
+                    info.name,
+                    names.join(", ")
+                ));
+            }
+            listing.push((info, status));
         }
+        self.plugin_listing = listing;
 
-        for command in startup_script.commands {
-            #[cfg(feature = "unstable-comet")]
-            self.push_developer_log(format!("startup lua command: {:?}", command));
-            if let Err(err) = self.apply_editor_command(command) {
-                problems.push(format!("init.lua: {err}"));
+        self.script_hosts.clear();
+        for (label, load) in loads {
+            if let Some(error) = &load.error {
+                problems.push(error.clone());
+            }
+            for command in load.commands {
+                #[cfg(feature = "unstable-comet")]
+                self.push_developer_log(format!("startup lua command: {:?}", command));
+                if let Err(err) = self.apply_editor_command(command) {
+                    problems.push(format!("{label}: {err}"));
+                }
+            }
+            if let Some(runtime) = load.runtime {
+                self.script_hosts.push(ScriptHost { label, runtime });
             }
         }
-
-        self.script_runtime = startup_script.runtime;
-        let user_commands = self
-            .script_runtime
-            .as_ref()
-            .map(scripting::ScriptRuntime::user_commands)
-            .unwrap_or_default()
-            .into_iter()
-            .map(
-                |(name, description)| crate::features::command_palette::Command {
-                    name,
-                    description,
-                },
-            )
-            .collect();
-        self.command_palette.set_user_commands(user_commands);
-        scripting::keymap::publish(
-            self.script_runtime
-                .as_ref()
-                .map(scripting::ScriptRuntime::user_keymap)
-                .unwrap_or_default(),
-        );
+        self.publish_script_registrations();
         problems
+    }
+
+    /// Re-reads the plugins folder for Settings, without loading anything.
+    pub(super) fn refresh_plugin_listing(&mut self) {
+        use crate::config::plugins;
+        let settings = plugins::load_plugin_settings();
+        self.plugin_listing = plugins::discover_plugins()
+            .into_iter()
+            .map(|info| {
+                let status = plugins::plugin_status(
+                    &info,
+                    &settings,
+                    crate::features::updater::CURRENT_VERSION,
+                );
+                (info, status)
+            })
+            .collect();
+    }
+
+    /// Enables plugin `id` (approving the permissions it asks for) or
+    /// disables it, then reloads config so the change applies now.
+    pub(super) fn toggle_plugin(&mut self, id: &str) -> iced::Task<Message> {
+        use crate::config::plugins::{self, PluginStatus};
+        self.refresh_plugin_listing();
+        let Some((info, status)) =
+            self.plugin_listing.iter().find(|(info, _)| info.id == id).cloned()
+        else {
+            return iced::Task::none();
+        };
+        let mut settings = plugins::load_plugin_settings();
+        let enabling = !matches!(status, PluginStatus::Enabled);
+        if enabling {
+            settings.enable(&info);
+        } else {
+            settings.disable(id);
+        }
+        if let Err(err) = plugins::save_plugin_settings(&settings) {
+            self.notification = Some(Notification::error(format!(
+                "couldn't save plugins.json: {err}"
+            )));
+            return iced::Task::none();
+        }
+        let task = self.reload_config();
+        if self.notification.as_ref().is_some_and(|n| n.kind == NotificationKind::Success) {
+            let verb = if enabling {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            self.notification = Some(Notification::success(format!("{} {verb}", info.name)));
+        }
+        task
+    }
+
+    /// Gives the command palette and keyboard every command and keymap the
+    /// script hosts registered.
+    fn publish_script_registrations(&mut self) {
+        let mut commands = Vec::new();
+        let mut keymap = scripting::keymap::UserKeymap::default();
+        self.keymap_targets.clear();
+        for (host_index, host) in self.script_hosts.iter().enumerate() {
+            commands.extend(
+                host.runtime.user_commands().into_iter().map(|(name, description)| {
+                    crate::features::command_palette::Command { name, description }
+                }),
+            );
+            let host_keymap = host.runtime.user_keymap();
+            for (chord, local) in host_keymap.bindings {
+                keymap.bindings.push((chord, self.keymap_targets.len()));
+                self.keymap_targets.push((host_index, local));
+            }
+            for chord in host_keymap.disabled {
+                if !keymap.disabled.contains(&chord) {
+                    keymap.disabled.push(chord);
+                }
+            }
+        }
+        self.command_palette.set_user_commands(commands);
+        scripting::keymap::publish(keymap);
     }
 
     /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
@@ -994,21 +1103,24 @@ impl App {
     pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
         self.reset_script_run_budget();
         self.refresh_script_buffer();
-        let Some(runtime) = &self.script_runtime else {
+        let Some(&(host, local)) = self.keymap_targets.get(index) else {
             return iced::Task::none();
         };
-        let outcome = runtime.run_binding(index);
+        let Some(host) = self.script_hosts.get(host) else {
+            return iced::Task::none();
+        };
+        let outcome = host.runtime.run_binding(local);
         self.finish_script_action(outcome)
     }
 
-    /// Runs what clicking the script status bar item `id` does.
-    pub(super) fn click_status_item(&mut self, id: u64) -> iced::Task<Message> {
+    /// Runs what clicking status bar item `id` of script host `host` does.
+    pub(super) fn click_status_item(&mut self, host: usize, id: u64) -> iced::Task<Message> {
         self.reset_script_run_budget();
         self.refresh_script_buffer();
-        let Some(runtime) = &self.script_runtime else {
+        let Some(host) = self.script_hosts.get(host) else {
             return iced::Task::none();
         };
-        let outcome = runtime.click_status_item(id);
+        let outcome = host.runtime.click_status_item(id);
         self.finish_script_action(outcome)
     }
 
@@ -1036,16 +1148,19 @@ impl App {
     /// Runs the command registered as `name` with `pinel.commands.register`.
     pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
         self.refresh_script_buffer();
-        let Some(runtime) = &self.script_runtime else {
-            return iced::Task::none();
-        };
-        match runtime.run_user_command(name) {
-            Ok(true) => {
+        // The first host that registered `name` runs it.
+        let result = self
+            .script_hosts
+            .iter()
+            .map(|host| host.runtime.run_user_command(name))
+            .find(|result| !matches!(result, Ok(false)));
+        match result {
+            Some(Ok(_)) => {
                 self.apply_queued_script_commands();
                 self.take_script_tasks()
             },
-            Ok(false) => iced::Task::none(),
-            Err(err) => {
+            None => iced::Task::none(),
+            Some(Err(err)) => {
                 self.apply_queued_script_commands();
                 self.notification = Some(Notification::error(err));
                 iced::Task::none()
@@ -1074,9 +1189,9 @@ impl App {
     /// Gives the script runtime the active editor's text, cursor and
     /// selection before Lua runs, for `pinel.buffer.current()`.
     pub(super) fn refresh_script_buffer(&self) {
-        let Some(runtime) = &self.script_runtime else {
+        if self.script_hosts.is_empty() {
             return;
-        };
+        }
         let snapshot = self.active_tab.and_then(|i| self.tabs.get(i)).and_then(|tab| {
             let TabKind::Editor { code_editor, .. } = &tab.kind else {
                 return None;
@@ -1096,12 +1211,14 @@ impl App {
                 selection: code_editor.selected_text().unwrap_or_default(),
             })
         });
-        runtime.set_buffer(snapshot);
+        for host in &self.script_hosts {
+            host.runtime.set_buffer(snapshot.clone());
+        }
     }
 
     /// Whether `init.lua` registered any `pinel.on` handler.
     pub(super) fn has_event_handlers(&self) -> bool {
-        self.script_runtime.as_ref().is_some_and(scripting::ScriptRuntime::has_handlers)
+        self.script_hosts.iter().any(|host| host.runtime.has_handlers())
     }
 
     /// The state `pinel.on` events are worked out from.
@@ -1165,9 +1282,9 @@ impl App {
         let events = std::mem::take(&mut self.pending_events);
         self.refresh_script_buffer();
         let mut errors = Vec::new();
-        if let Some(runtime) = &self.script_runtime {
+        for host in &self.script_hosts {
             for (event, payload) in &events {
-                errors.extend(runtime.emit(event, payload));
+                errors.extend(host.runtime.emit(event, payload));
             }
         }
         self.apply_queued_script_commands();
@@ -1202,15 +1319,17 @@ impl App {
 
     /// Applies commands Lua queued since the last call, reporting problems.
     pub(super) fn apply_queued_script_commands(&mut self) {
-        let commands = self
-            .script_runtime
-            .as_ref()
-            .map(scripting::ScriptRuntime::take_commands)
-            .unwrap_or_default();
+        let queued: Vec<(String, Vec<scripting::EditorCommand>)> = self
+            .script_hosts
+            .iter()
+            .map(|host| (host.label.clone(), host.runtime.take_commands()))
+            .collect();
         let mut problems = Vec::new();
-        for command in commands {
-            if let Err(err) = self.apply_editor_command(command) {
-                problems.push(err);
+        for (label, commands) in queued {
+            for command in commands {
+                if let Err(err) = self.apply_editor_command(command) {
+                    problems.push(format!("{label}: {err}"));
+                }
             }
         }
         if let Some(message) = config_problems_message(&problems) {
