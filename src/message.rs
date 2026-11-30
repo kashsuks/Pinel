@@ -183,6 +183,8 @@ pub enum Message {
     SaveWakaTimeSettings,
 
     DismissNotification,
+    /// Periodic check for saved theme files, to reload the active theme.
+    ThemeFilesTick,
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,

@@ -105,6 +105,14 @@ pub struct SyntaxColors {
     pub operator: Color,
     /// Punctuation and braces.
     pub punctuation: Color,
+    /// Text that no scope rule colours.
+    pub foreground: Color,
+    /// Background the highlighter assumes, e.g. for previews and finders.
+    pub background: Color,
+    /// Caret colour the highlighter reports.
+    pub caret: Color,
+    /// Current-line highlight the highlighter reports.
+    pub line_highlight: Color,
 }
 
 /// The complete set of colours the UI is drawn with.
@@ -161,11 +169,14 @@ pub struct ThemeColors {
 /// # Returns
 ///
 /// - `SynColor` - Syntect colour scheme.
-const fn to_syn(c: Color) -> SynColor {
+fn to_syn(c: Color) -> SynColor {
+    // Round rather than truncate: a colour read from "#b4befe" is 180/255,
+    // and 180/255 * 255 can land just under 180 in floating point.
+    let channel = |v: f32| (v * 255.0).round().clamp(0.0, 255.0) as u8;
     SynColor {
-        r: (c.r * 255.0) as u8,
-        g: (c.g * 255.0) as u8,
-        b: (c.b * 255.0) as u8,
+        r: channel(c.r),
+        g: channel(c.g),
+        b: channel(c.b),
         a: 255,
     }
 }
@@ -235,20 +246,12 @@ fn editor_style(
 
 impl Default for ThemeColors {
     fn default() -> Self {
-        // Default is Pinel Blueberry Dark and lazily builds instead of recursion
-        pinel_blueberry_dark()
+        // Default is Pinel Blueberry Dark.
+        builtin_theme("Pinel Blueberry Dark")
     }
 }
 
 impl ThemeColors {
-    /// Builds a theme from a `theme.lua` palette.
-    ///
-    /// A value that isn't a valid `#RRGGBB` / `#RRGGBBAA` colour falls back to
-    /// the default palette's colour for that key instead of panicking.
-    pub fn from_lua_theme(lua: &crate::config::theme_manager::ThemeColors) -> Self {
-        Self::from_palette("Custom", &Palette::from_lua(lua))
-    }
-
     /// Derives every token from a palette, so a theme only has to pick its
     /// raw colours.
     pub fn from_palette(name: &str, p: &Palette) -> Self {
@@ -264,8 +267,12 @@ impl ThemeColors {
             property: p.lavender,
             operator: p.red,
             punctuation: p.fg5,
+            foreground: p.fg0,
+            background: p.bg2,
+            caret: p.fg0,
+            line_highlight: p.bg3,
         };
-        let syn = build_syntax_theme(name, p.fg0, p.bg2, p.fg0, p.bg3, &syntax);
+        let syn = build_syntax_theme(name, &syntax);
         let blue = p.blue;
 
         Self {
@@ -310,16 +317,10 @@ impl ThemeColors {
         }
     }
 
-    /// Rebuilds `syntax_theme` after `syntax` changed, keeping its name and
-    /// editor-level settings (background, caret, line highlight).
+    /// Rebuilds `syntax_theme` after `syntax` changed, keeping its name.
     pub fn rebuild_syntax_theme(&mut self) {
-        let fg = self
-            .syntax_theme
-            .settings
-            .foreground
-            .map(|c| Color::from_rgba8(c.r, c.g, c.b, c.a as f32 / 255.0))
-            .unwrap_or(self.text_primary);
-        self.syntax_theme.scopes = syntax_scopes(&self.syntax, fg);
+        let name = self.syntax_theme.name.clone().unwrap_or_default();
+        self.syntax_theme = build_syntax_theme(&name, &self.syntax);
     }
 }
 
@@ -362,56 +363,180 @@ pub struct Palette {
     pub yellow: Color,
     /// Green: strings, success.
     pub green: Color,
-    /// Teal.
-    pub teal: Color,
-    /// Sky.
-    pub sky: Color,
     /// Blue: functions, info, selection.
     pub blue: Color,
     /// Purple: keywords, the main accent.
     pub purple: Color,
-    /// Pink.
-    pub pink: Color,
     /// Lavender: properties.
     pub lavender: Color,
 }
 
-impl Palette {
-    /// Reads a `theme.lua` palette. Its Catppuccin-style keys map onto the
-    /// generic slots (`base` → `bg2`, `mauve` → `purple`, …). Invalid values
-    /// fall back to the default palette.
-    pub fn from_lua(lua: &crate::config::theme_manager::ThemeColors) -> Self {
-        let defaults = crate::config::theme_manager::ThemeColors::default();
-        let p = |value: &str, fallback: &str| -> Color {
-            parse_hex_color(value)
-                .or_else(|_| parse_hex_color(fallback))
-                .unwrap_or(Color::BLACK)
-        };
+/// Palette slot names, as used in theme files.
+pub const PALETTE_SLOTS: &[&str] = &[
+    "bg0", "bg1", "bg2", "bg3", "bg4", "bg5", "fg0", "fg1", "fg2", "fg3", "fg4", "fg5", "red",
+    "orange", "yellow", "green", "blue", "purple", "lavender",
+];
+
+/// Catppuccin-style keys from older `theme.lua` files that Pinel never used.
+/// They're accepted and ignored so old files load without warnings.
+const IGNORED_LEGACY_KEYS: &[&str] = &[
+    "teal",
+    "sky",
+    "pink",
+    "rosewater",
+    "flamingo",
+    "maroon",
+    "sapphire",
+];
+
+/// Older Catppuccin-style keys that still map onto palette slots.
+const LEGACY_PALETTE_KEYS: &[&str] = &[
+    "crust", "mantle", "base", "surface0", "surface1", "surface2", "text", "subtext1", "subtext0",
+    "overlay2", "overlay1", "overlay0", "peach", "mauve",
+];
+
+/// The palette slot an older Catppuccin-style `theme.lua` key maps onto,
+/// e.g. `base` → `bg2`, `mauve` → `purple`.
+pub fn legacy_palette_slot(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "crust" => "bg0",
+        "mantle" => "bg1",
+        "base" => "bg2",
+        "surface0" => "bg3",
+        "surface1" => "bg4",
+        "surface2" => "bg5",
+        "text" => "fg0",
+        "subtext1" => "fg1",
+        "subtext0" => "fg2",
+        "overlay2" => "fg3",
+        "overlay1" => "fg4",
+        "overlay0" => "fg5",
+        "peach" => "orange",
+        "mauve" => "purple",
+        _ => return None,
+    })
+}
+
+impl Default for Palette {
+    /// Catppuccin Mocha, the palette `theme.lua` starts from.
+    fn default() -> Self {
         Self {
-            bg0: p(&lua.crust, &defaults.crust),
-            bg1: p(&lua.mantle, &defaults.mantle),
-            bg2: p(&lua.base, &defaults.base),
-            bg3: p(&lua.surface0, &defaults.surface0),
-            bg4: p(&lua.surface1, &defaults.surface1),
-            bg5: p(&lua.surface2, &defaults.surface2),
-            fg0: p(&lua.text, &defaults.text),
-            fg1: p(&lua.subtext1, &defaults.subtext1),
-            fg2: p(&lua.subtext0, &defaults.subtext0),
-            fg3: p(&lua.overlay2, &defaults.overlay2),
-            fg4: p(&lua.overlay1, &defaults.overlay1),
-            fg5: p(&lua.overlay0, &defaults.overlay0),
-            red: p(&lua.red, &defaults.red),
-            orange: p(&lua.peach, &defaults.peach),
-            yellow: p(&lua.yellow, &defaults.yellow),
-            green: p(&lua.green, &defaults.green),
-            teal: p(&lua.teal, &defaults.teal),
-            sky: p(&lua.sky, &defaults.sky),
-            blue: p(&lua.blue, &defaults.blue),
-            purple: p(&lua.mauve, &defaults.mauve),
-            pink: p(&lua.pink, &defaults.pink),
-            lavender: p(&lua.lavender, &defaults.lavender),
+            bg0: Color::from_rgb8(0x11, 0x11, 0x1b),
+            bg1: Color::from_rgb8(0x18, 0x18, 0x25),
+            bg2: Color::from_rgb8(0x1e, 0x1e, 0x2e),
+            bg3: Color::from_rgb8(0x31, 0x32, 0x44),
+            bg4: Color::from_rgb8(0x45, 0x47, 0x5a),
+            bg5: Color::from_rgb8(0x58, 0x5b, 0x70),
+            fg0: Color::from_rgb8(0xcd, 0xd6, 0xf4),
+            fg1: Color::from_rgb8(0xba, 0xc2, 0xde),
+            fg2: Color::from_rgb8(0xa6, 0xad, 0xc8),
+            fg3: Color::from_rgb8(0x93, 0x99, 0xb2),
+            fg4: Color::from_rgb8(0x7f, 0x84, 0x9c),
+            fg5: Color::from_rgb8(0x6c, 0x70, 0x86),
+            red: Color::from_rgb8(0xf3, 0x8b, 0xa8),
+            orange: Color::from_rgb8(0xfa, 0xb3, 0x87),
+            yellow: Color::from_rgb8(0xf9, 0xe2, 0xaf),
+            green: Color::from_rgb8(0xa6, 0xe3, 0xa1),
+            blue: Color::from_rgb8(0x89, 0xb4, 0xfa),
+            purple: Color::from_rgb8(0xcb, 0xa6, 0xf7),
+            lavender: Color::from_rgb8(0xb4, 0xbe, 0xfe),
         }
     }
+}
+
+impl Palette {
+    /// The field for slot `name` (see [`PALETTE_SLOTS`]).
+    pub fn slot_mut(&mut self, name: &str) -> Option<&mut Color> {
+        Some(match name {
+            "bg0" => &mut self.bg0,
+            "bg1" => &mut self.bg1,
+            "bg2" => &mut self.bg2,
+            "bg3" => &mut self.bg3,
+            "bg4" => &mut self.bg4,
+            "bg5" => &mut self.bg5,
+            "fg0" => &mut self.fg0,
+            "fg1" => &mut self.fg1,
+            "fg2" => &mut self.fg2,
+            "fg3" => &mut self.fg3,
+            "fg4" => &mut self.fg4,
+            "fg5" => &mut self.fg5,
+            "red" => &mut self.red,
+            "orange" => &mut self.orange,
+            "yellow" => &mut self.yellow,
+            "green" => &mut self.green,
+            "blue" => &mut self.blue,
+            "purple" => &mut self.purple,
+            "lavender" => &mut self.lavender,
+            _ => return None,
+        })
+    }
+}
+
+/// Builds a theme named `name` from theme-file entries.
+///
+/// Each key is either a palette slot ([`PALETTE_SLOTS`], or an older
+/// Catppuccin-style key such as `base` or `mauve`), which every token is
+/// derived from, or a token name ([`TOKENS`]), which overrides one colour
+/// afterwards. Returns the theme plus a message for every entry that was
+/// ignored; ignored entries keep their default.
+pub fn theme_from_entries(name: &str, entries: &[(String, String)]) -> (ThemeColors, Vec<String>) {
+    let mut palette = Palette::default();
+    let mut overrides: Vec<(&str, Color)> = Vec::new();
+    let mut problems = Vec::new();
+
+    for (key, value) in entries {
+        let key = key.as_str();
+        if IGNORED_LEGACY_KEYS.contains(&key) {
+            continue;
+        }
+        let slot = PALETTE_SLOTS
+            .iter()
+            .copied()
+            .find(|s| *s == key)
+            .or_else(|| legacy_palette_slot(key));
+        let is_token = TOKENS.iter().any(|t| t.name == key) || legacy_token_name(key).is_some();
+        if slot.is_none() && !is_token {
+            problems.push(match closest_theme_key(key) {
+                Some(guess) => format!("unknown colour `{key}` (did you mean `{guess}`?)"),
+                None => format!("unknown colour `{key}`"),
+            });
+            continue;
+        }
+
+        let color = match parse_hex_color(value) {
+            Ok(color) => color,
+            Err(err) => {
+                problems.push(format!("`{key}`: {err}"));
+                continue;
+            },
+        };
+
+        match slot.and_then(|slot| palette.slot_mut(slot)) {
+            Some(target) => *target = color,
+            None => overrides.push((key, color)),
+        }
+    }
+
+    let mut theme = ThemeColors::from_palette(name, &palette);
+    for (key, color) in overrides {
+        if let Err(err) = theme.set_named_color(key, color) {
+            problems.push(err);
+        }
+    }
+    (theme, problems)
+}
+
+/// The palette slot or token name closest to `name`, for "did you mean".
+fn closest_theme_key(name: &str) -> Option<&'static str> {
+    TOKENS
+        .iter()
+        .map(|t| t.name)
+        .chain(PALETTE_SLOTS.iter().copied())
+        .chain(LEGACY_PALETTE_KEYS.iter().copied())
+        .map(|n| (edit_distance(name, n), n))
+        .filter(|(d, _)| *d <= 3)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
 }
 
 pub static THEME: Lazy<RwLock<ThemeColors>> = Lazy::new(|| RwLock::new(ThemeColors::default()));
@@ -594,6 +719,10 @@ theme_tokens! {
     "syntax.property" => syntax.property: "Properties, members, namespaces",
     "syntax.operator" => syntax.operator: "Operators, lifetimes, invalid code",
     "syntax.punctuation" => syntax.punctuation: "Punctuation and braces",
+    "syntax.foreground" => syntax.foreground: "Code text that no other syntax colour covers",
+    "syntax.background" => syntax.background: "Background behind highlighted code in previews and finders",
+    "syntax.caret" => syntax.caret: "Caret colour in highlighted previews",
+    "syntax.line_highlight" => syntax.line_highlight: "Current-line highlight in highlighted previews",
 }
 
 /// The token name closest to `name` by edit distance, if any is close enough
@@ -607,19 +736,30 @@ pub fn closest_token(name: &str) -> Option<&'static str> {
         .map(|(_, n)| n)
 }
 
-/// Levenshtein distance between `a` and `b`, by characters.
+/// Edit distance between `a` and `b`, by characters: insertions, deletions,
+/// substitutions and swaps of two neighbouring characters each count as one
+/// (optimal string alignment distance).
 fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut cur = vec![i + 1; b.len() + 1];
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != *cb);
-            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
-        }
-        prev = cur;
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
     }
-    prev[b.len()]
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
 }
 
 /// The token an older `set_color` name refers to, e.g. `bg_primary` →
@@ -679,12 +819,13 @@ impl ThemeColors {
     }
 }
 
+/// Pinel Blueberry Dark, the default theme.
 pub fn pinel_blueberry_dark_theme() -> ThemeColors {
-    pinel_blueberry_dark()
+    builtin_theme("Pinel Blueberry Dark")
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Built-in theme palettes
+// Built-in themes (the palettes live in src/themes/*.lua)
 // ═══════════════════════════════════════════════════════════════════════════
 
 /// List of all built-in theme names.
@@ -712,661 +853,16 @@ pub fn check_builtin_theme_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Returns the palette for the built-in theme `name`, falling back to Pinel
-/// Blueberry Dark for unknown names.
+/// Returns the built-in theme `name`, falling back to Pinel Blueberry Dark
+/// for unknown names. The themes are read from `src/themes/*.lua`, embedded
+/// in the binary, and built once.
 pub fn builtin_theme(name: &str) -> ThemeColors {
-    match name {
-        "Pinel Blueberry Dark" => pinel_blueberry_dark(),
-        "Pinel Blueberry Light" => pinel_blueberry_light(),
-        "Catppuccin Mocha" => catppuccin_mocha(),
-        "Gruvbox Dark" => gruvbox_dark(),
-        "GitHub Dark" => github_dark(),
-        "Nord" => nord(),
-        "TokyoNight" => tokyonight(),
-        "Ayu Dark" => ayu_dark(),
-        _ => pinel_blueberry_dark(), // fallback to Blueberry Dark
-    }
+    use crate::config::theme_manager::builtin_theme_colors;
+    builtin_theme_colors(name)
+        .or_else(|| builtin_theme_colors("Pinel Blueberry Dark"))
+        .unwrap_or_else(|| ThemeColors::from_palette(name, &Palette::default()))
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Pinel Blueberry — Dark
-// ═══════════════════════════════════════════════════════════════════════════
-// Palette (dark)
-//   bg      #1e1e2e   fg      #b4befe
-//   red     #df4576   green   #00ffd2
-//   blue    #00a9ff   yellow  #f9e2af
-//   purple  #cba6f7   cyan    #89dceb
-//   gray    #9399b2
-
-fn pinel_blueberry_dark() -> ThemeColors {
-    let bg = Color::from_rgb(0.118, 0.118, 0.180); // #1e1e2e
-    let bg_raised = Color::from_rgb(0.149, 0.149, 0.212); // #262637 — sidebar / panels
-    let bg_surface = Color::from_rgb(0.192, 0.196, 0.267); // #313244 — elevated surfaces
-    let fg = Color::from_rgb(0.706, 0.745, 0.996); // #b4befe
-    let red = Color::from_rgb(0.875, 0.271, 0.463); // #df4576
-    let green = Color::from_rgb(0.000, 1.000, 0.824); // #00ffd2
-    let blue = Color::from_rgb(0.000, 0.663, 1.000); // #00a9ff
-    let yellow = Color::from_rgb(0.976, 0.886, 0.686); // #f9e2af
-    let purple = Color::from_rgb(0.796, 0.651, 0.969); // #cba6f7
-    let cyan = Color::from_rgb(0.537, 0.863, 0.922); // #89dceb
-    let gray = Color::from_rgb(0.576, 0.600, 0.698); // #9399b2
-
-    // Text hierarchy built from the fg / gray
-    let text_primary = fg; // #b4befe — vivid, readable
-    let text_secondary = Color::from_rgb(0.651, 0.678, 0.784); // #a6adc8
-    let text_muted = gray; // #9399b2
-    let text_dim = Color::from_rgb(0.498, 0.518, 0.612); // #7f849c
-    let text_placeholder = Color::from_rgb(0.424, 0.439, 0.525); // #6c7086
-
-    let border_subtle = Color::from_rgb(0.271, 0.278, 0.353); // #45475a
-    let border_very_subtle = Color::from_rgb(0.192, 0.196, 0.267); // #313244
-
-    let syntax = SyntaxColors {
-        comment: gray,
-        keyword: purple,
-        function: blue,
-        type_name: cyan,
-        string: green,
-        number: yellow,
-        constant: yellow,
-        variable: fg,
-        property: blue,
-        operator: cyan,
-        punctuation: text_dim,
-    };
-    let syn = build_syntax_theme("Pinel Blueberry Dark", fg, bg, fg, bg_surface, &syntax);
-
-    ThemeColors {
-        bg_primary: bg_raised,
-        bg_secondary: bg_raised,
-        bg_editor: bg,
-        bg_tab_active: bg_surface,
-        bg_tab_inactive: bg_raised,
-        bg_status_bar: bg_raised,
-        bg_tab_bar: Color::from_rgb(0.094, 0.094, 0.145), // #181825 crust-like
-        bg_hover: bg_surface,
-        bg_pressed: Color::from_rgb(0.345, 0.357, 0.439), // #585b70
-        bg_drag_handle: bg_surface,
-        text_primary,
-        text_secondary,
-        text_muted,
-        text_dim,
-        text_placeholder,
-        border_subtle,
-        border_very_subtle,
-        selection: Color::from_rgba(purple.r, purple.g, purple.b, 0.25),
-        shadow_dark: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-        shadow_light: Color::from_rgba(purple.r, purple.g, purple.b, 0.06),
-        editor_style: editor_style(
-            Color::from_rgb(0.058, 0.058, 0.090),
-            Color::from_rgb(0.772, 0.800, 0.882),
-            Color::from_rgb(0.082, 0.082, 0.122),
-            Color::from_rgb(0.149, 0.149, 0.212),
-            Color::from_rgb(0.424, 0.439, 0.525),
-            Color::from_rgb(0.058, 0.058, 0.090),
-            blue,
-            Color::from_rgba(0.647, 0.690, 0.906, 0.12),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Pinel Blueberry — Light
-// ═══════════════════════════════════════════════════════════════════════════
-// Palette (light)
-//   bg      #eff1f5   fg      #4c4f69
-//   red     #d20f39   green   #40a02b
-//   blue    #1e66f5   yellow  #df8e1d
-//   purple  #8839ef   cyan    #179299
-//   gray    #7c7f93
-
-fn pinel_blueberry_light() -> ThemeColors {
-    let bg = Color::from_rgb(0.937, 0.945, 0.961); // #eff1f5
-    let bg_raised = Color::from_rgb(0.894, 0.906, 0.929); // #e4e7ee
-    let bg_surface = Color::from_rgb(0.847, 0.863, 0.894); // #d8dbE4
-    let fg = Color::from_rgb(0.298, 0.310, 0.412); // #4c4f69
-    let red = Color::from_rgb(0.824, 0.059, 0.224); // #d20f39
-    let green = Color::from_rgb(0.251, 0.627, 0.169); // #40a02b
-    let blue = Color::from_rgb(0.118, 0.400, 0.961); // #1e66f5
-    let yellow = Color::from_rgb(0.875, 0.557, 0.114); // #df8e1d
-    let purple = Color::from_rgb(0.533, 0.224, 0.937); // #8839ef
-    let cyan = Color::from_rgb(0.090, 0.573, 0.600); // #179299
-    let gray = Color::from_rgb(0.486, 0.498, 0.576); // #7c7f93
-
-    let text_primary = fg;
-    let text_secondary = Color::from_rgb(0.376, 0.396, 0.510); // #606481 approx
-    let text_muted = gray;
-    let text_dim = Color::from_rgb(0.620, 0.635, 0.715); // #9e9fb5 approx
-    let text_placeholder = Color::from_rgb(0.706, 0.722, 0.796); // #b4b7c9 approx
-
-    let border_subtle = Color::from_rgb(0.788, 0.808, 0.855); // #c9ceda
-    let border_very_subtle = Color::from_rgb(0.847, 0.863, 0.894); // same as bg_surface
-
-    let syntax = SyntaxColors {
-        comment: gray,
-        keyword: purple,
-        function: blue,
-        type_name: cyan,
-        string: green,
-        number: yellow,
-        constant: yellow,
-        variable: fg,
-        property: blue,
-        operator: cyan,
-        punctuation: text_dim,
-    };
-    let syn = build_syntax_theme("Pinel Blueberry Light", fg, bg, fg, bg_surface, &syntax);
-
-    ThemeColors {
-        bg_primary: bg_raised,
-        bg_secondary: bg_raised,
-        bg_editor: bg,
-        bg_tab_active: bg_surface,
-        bg_tab_inactive: bg_raised,
-        bg_status_bar: bg_raised,
-        bg_tab_bar: Color::from_rgb(0.867, 0.882, 0.914), // slightly darker crust
-        bg_hover: bg_surface,
-        bg_pressed: Color::from_rgb(0.788, 0.808, 0.855),
-        bg_drag_handle: bg_surface,
-        text_primary,
-        text_secondary,
-        text_muted,
-        text_dim,
-        text_placeholder,
-        border_subtle,
-        border_very_subtle,
-        selection: Color::from_rgba(purple.r, purple.g, purple.b, 0.18),
-        shadow_dark: Color::from_rgba(0.298, 0.310, 0.412, 0.18),
-        shadow_light: Color::from_rgba(purple.r, purple.g, purple.b, 0.05),
-        editor_style: editor_style(
-            Color::from_rgb(0.983, 0.985, 0.991),
-            Color::from_rgb(0.565, 0.608, 0.686),
-            Color::from_rgb(0.945, 0.949, 0.972),
-            Color::from_rgb(0.894, 0.906, 0.929),
-            Color::from_rgb(0.620, 0.635, 0.715),
-            Color::from_rgb(0.983, 0.985, 0.991),
-            blue,
-            Color::from_rgba(0.647, 0.690, 0.906, 0.14),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Catppuccin Mocha
-// ═══════════════════════════════════════════════════════════════════════════
-
-fn catppuccin_mocha() -> ThemeColors {
-    // Catppuccin Mocha palette
-    let rosewater = Color::from_rgb(0.961, 0.878, 0.863); // #f5e0dc
-    let mauve = Color::from_rgb(0.796, 0.651, 0.969); // #cba6f7
-    let peach = Color::from_rgb(0.980, 0.702, 0.529); // #fab387
-    let yellow = Color::from_rgb(0.976, 0.886, 0.686); // #f9e2af
-    let green = Color::from_rgb(0.651, 0.890, 0.631); // #a6e3a1
-    let sky = Color::from_rgb(0.537, 0.863, 0.922); // #89dceb
-    let blue = Color::from_rgb(0.537, 0.706, 0.980); // #89b4fa
-    let lavender = Color::from_rgb(0.706, 0.745, 0.996); // #b4befe
-    let text = Color::from_rgb(0.804, 0.839, 0.957); // #cdd6f4
-    let subtext1 = Color::from_rgb(0.729, 0.761, 0.871); // #bac2de
-    let subtext0 = Color::from_rgb(0.651, 0.678, 0.784); // #a6adc8
-    let overlay2 = Color::from_rgb(0.576, 0.600, 0.698); // #9399b2
-    let overlay1 = Color::from_rgb(0.498, 0.518, 0.612); // #7f849c
-    let overlay0 = Color::from_rgb(0.424, 0.439, 0.525); // #6c7086
-    let surface1 = Color::from_rgb(0.271, 0.278, 0.353); // #45475a
-    let surface0 = Color::from_rgb(0.192, 0.196, 0.267); // #313244
-    let base = Color::from_rgb(0.118, 0.118, 0.180); // #1e1e2e
-    let mantle = Color::from_rgb(0.094, 0.094, 0.145); // #181825
-    let crust = Color::from_rgb(0.067, 0.067, 0.106); // #11111b
-
-    let syntax = SyntaxColors {
-        comment: overlay2,
-        keyword: mauve,
-        function: blue,
-        type_name: yellow,
-        string: green,
-        number: peach,
-        constant: peach,
-        variable: text,
-        property: lavender,
-        operator: sky,
-        punctuation: overlay2,
-    };
-    let syn = build_syntax_theme("Catppuccin Mocha", text, base, rosewater, surface0, &syntax);
-
-    ThemeColors {
-        bg_primary: mantle,
-        bg_secondary: mantle,
-        bg_editor: base,
-        bg_tab_active: surface0,
-        bg_tab_inactive: mantle,
-        bg_status_bar: mantle,
-        bg_tab_bar: crust,
-        bg_hover: surface0,
-        bg_pressed: surface1,
-        bg_drag_handle: surface0,
-        text_primary: text,
-        text_secondary: subtext1,
-        text_muted: subtext0,
-        text_dim: overlay1,
-        text_placeholder: overlay0,
-        border_subtle: surface1,
-        border_very_subtle: surface0,
-        selection: Color::from_rgba(overlay2.r, overlay2.g, overlay2.b, 0.30),
-        shadow_dark: Color::from_rgba(crust.r, crust.g, crust.b, 0.5),
-        shadow_light: Color::from_rgba(mauve.r, mauve.g, mauve.b, 0.06),
-        editor_style: editor_style(
-            base,
-            text,
-            mantle,
-            surface0,
-            overlay0,
-            base,
-            blue,
-            Color::from_rgba(surface0.r, surface0.g, surface0.b, 0.6),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: Color::from_rgb(0.953, 0.545, 0.659),
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-fn gruvbox_dark() -> ThemeColors {
-    // Gruvbox dark palette
-    let bg0 = Color::from_rgb(0.157, 0.157, 0.157); // #282828
-    let bg0_h = Color::from_rgb(0.110, 0.110, 0.102); // #1d2021
-    let bg1 = Color::from_rgb(0.235, 0.220, 0.208); // #3c3836
-    let bg2 = Color::from_rgb(0.314, 0.298, 0.275); // #504945
-    let bg3 = Color::from_rgb(0.396, 0.380, 0.357); // #665c54
-    let fg0 = Color::from_rgb(0.984, 0.945, 0.831); // #fbf1c7
-    let fg1 = Color::from_rgb(0.922, 0.859, 0.698); // #ebdbb2
-    let fg2 = Color::from_rgb(0.835, 0.769, 0.627); // #d5c4a1
-    let fg3 = Color::from_rgb(0.741, 0.682, 0.553); // #bdae93
-    let fg4 = Color::from_rgb(0.659, 0.600, 0.482); // #a89984
-    let red = Color::from_rgb(0.984, 0.286, 0.204); // #fb4934
-    let green = Color::from_rgb(0.722, 0.733, 0.149); // #b8bb26
-    let yellow = Color::from_rgb(0.980, 0.741, 0.184); // #fabd2f
-    let blue = Color::from_rgb(0.514, 0.647, 0.596); // #83a598
-    let purple = Color::from_rgb(0.827, 0.525, 0.608); // #d3869b
-    let aqua = Color::from_rgb(0.557, 0.753, 0.486); // #8ec07c
-    let orange = Color::from_rgb(0.996, 0.576, 0.027); // #fe8019
-
-    let syntax = SyntaxColors {
-        comment: fg4,
-        keyword: red,
-        function: green,
-        type_name: yellow,
-        string: green,
-        number: purple,
-        constant: orange,
-        variable: fg1,
-        property: blue,
-        operator: aqua,
-        punctuation: fg3,
-    };
-    let syn = build_syntax_theme("Gruvbox", fg1, bg0, fg0, bg1, &syntax);
-
-    ThemeColors {
-        bg_primary: bg1,
-        bg_secondary: bg0_h,
-        bg_editor: bg0,
-        bg_tab_active: bg1,
-        bg_tab_inactive: bg0_h,
-        bg_status_bar: bg0_h,
-        bg_tab_bar: bg0_h,
-        bg_hover: bg2,
-        bg_pressed: bg3,
-        bg_drag_handle: bg1,
-        text_primary: fg1,
-        text_secondary: fg2,
-        text_muted: fg3,
-        text_dim: fg4,
-        text_placeholder: fg4,
-        border_subtle: bg2,
-        border_very_subtle: bg1,
-        selection: Color::from_rgba(0.514, 0.647, 0.596, 0.3),
-        shadow_dark: Color::from_rgba(0.110, 0.110, 0.102, 0.5),
-        shadow_light: Color::from_rgba(0.396, 0.380, 0.357, 0.08),
-        editor_style: editor_style(
-            bg0,
-            fg1,
-            bg1,
-            bg2,
-            fg4,
-            bg0,
-            blue,
-            Color::from_rgba(0.514, 0.647, 0.596, 0.14),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-fn github_dark() -> ThemeColors {
-    let bg = Color::from_rgb(0.055, 0.067, 0.090); // #0d1117
-    let bg1 = Color::from_rgb(0.094, 0.106, 0.133); // #161b22
-    let bg2 = Color::from_rgb(0.129, 0.149, 0.180); // #21262d
-    let bg3 = Color::from_rgb(0.188, 0.208, 0.235); // #30363d
-    let fg = Color::from_rgb(0.890, 0.914, 0.941); // #e3ecf1 approx c9d1d9
-    let fg1 = Color::from_rgb(0.788, 0.820, 0.855); // #c9d1d9
-    let fg2 = Color::from_rgb(0.557, 0.592, 0.643); // #8b949e
-    let fg3 = Color::from_rgb(0.329, 0.369, 0.424); // #484f58 approx
-    let red = Color::from_rgb(1.0, 0.482, 0.388); // #ff7b72
-    let green = Color::from_rgb(0.482, 0.780, 0.459); // #7ee787 approx
-    let blue = Color::from_rgb(0.310, 0.565, 0.961); // #58a6ff
-    let purple = Color::from_rgb(0.827, 0.506, 0.976); // #d2a8ff
-    let orange = Color::from_rgb(0.843, 0.537, 0.204); // #d18616 approx
-    let cyan = Color::from_rgb(0.463, 0.808, 0.918); // #79c0ff approx
-    let yellow = Color::from_rgb(0.882, 0.776, 0.369); // #e3b341 approx
-
-    let syntax = SyntaxColors {
-        comment: fg2,
-        keyword: red,
-        function: purple,
-        type_name: cyan,
-        string: green,
-        number: orange,
-        constant: orange,
-        variable: fg1,
-        property: blue,
-        operator: red,
-        punctuation: fg3,
-    };
-    let syn = build_syntax_theme("GitHub Dark", fg1, bg, fg, bg2, &syntax);
-
-    ThemeColors {
-        bg_primary: bg2,
-        bg_secondary: bg1,
-        bg_editor: bg,
-        bg_tab_active: bg2,
-        bg_tab_inactive: bg1,
-        bg_status_bar: bg1,
-        bg_tab_bar: bg1,
-        bg_hover: bg2,
-        bg_pressed: bg3,
-        bg_drag_handle: bg2,
-        text_primary: fg1,
-        text_secondary: fg,
-        text_muted: fg2,
-        text_dim: fg2,
-        text_placeholder: fg3,
-        border_subtle: bg3,
-        border_very_subtle: bg2,
-        selection: Color::from_rgba(0.310, 0.565, 0.961, 0.3),
-        shadow_dark: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-        shadow_light: Color::from_rgba(0.188, 0.208, 0.235, 0.08),
-        editor_style: editor_style(
-            bg,
-            fg1,
-            bg1,
-            bg2,
-            fg2,
-            bg,
-            blue,
-            Color::from_rgba(0.310, 0.565, 0.961, 0.12),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-fn nord() -> ThemeColors {
-    let polar0 = Color::from_rgb(0.180, 0.204, 0.251); // #2e3440
-    let polar1 = Color::from_rgb(0.231, 0.259, 0.322); // #3b4252
-    let polar2 = Color::from_rgb(0.263, 0.298, 0.369); // #434c5e
-    let polar3 = Color::from_rgb(0.298, 0.337, 0.416); // #4c566a
-    let snow0 = Color::from_rgb(0.847, 0.871, 0.914); // #d8dee9
-    let snow1 = Color::from_rgb(0.898, 0.914, 0.941); // #e5e9f0
-    let snow2 = Color::from_rgb(0.929, 0.945, 0.969); // #eceff4
-    let frost0 = Color::from_rgb(0.557, 0.737, 0.733); // #8fbcbb
-    let frost1 = Color::from_rgb(0.533, 0.753, 0.816); // #88c0d0
-    let frost2 = Color::from_rgb(0.506, 0.631, 0.757); // #81a1c1
-    let frost3 = Color::from_rgb(0.369, 0.506, 0.675); // #5e81ac
-    let aurora_r = Color::from_rgb(0.749, 0.380, 0.416); // #bf616a
-    let aurora_o = Color::from_rgb(0.816, 0.529, 0.439); // #d08770
-    let aurora_y = Color::from_rgb(0.922, 0.796, 0.545); // #ebcb8b
-    let aurora_g = Color::from_rgb(0.639, 0.745, 0.549); // #a3be8c
-    let aurora_p = Color::from_rgb(0.706, 0.557, 0.678); // #b48ead
-
-    let syntax = SyntaxColors {
-        comment: polar3,
-        keyword: frost2,
-        function: frost1,
-        type_name: frost0,
-        string: aurora_g,
-        number: aurora_p,
-        constant: aurora_o,
-        variable: snow0,
-        property: frost3,
-        operator: frost2,
-        punctuation: polar3,
-    };
-    let syn = build_syntax_theme("Nord", snow0, polar0, snow1, polar1, &syntax);
-
-    ThemeColors {
-        bg_primary: polar1,
-        bg_secondary: polar0,
-        bg_editor: polar0,
-        bg_tab_active: polar1,
-        bg_tab_inactive: polar0,
-        bg_status_bar: polar0,
-        bg_tab_bar: polar0,
-        bg_hover: polar2,
-        bg_pressed: polar3,
-        bg_drag_handle: polar1,
-        text_primary: snow0,
-        text_secondary: snow1,
-        text_muted: snow2,
-        text_dim: polar3,
-        text_placeholder: polar3,
-        border_subtle: polar2,
-        border_very_subtle: polar1,
-        selection: Color::from_rgba(0.533, 0.753, 0.816, 0.3),
-        shadow_dark: Color::from_rgba(0.180, 0.204, 0.251, 0.5),
-        shadow_light: Color::from_rgba(0.298, 0.337, 0.416, 0.08),
-        editor_style: editor_style(
-            polar0,
-            snow0,
-            polar1,
-            polar2,
-            polar3,
-            polar0,
-            frost2,
-            Color::from_rgba(0.533, 0.753, 0.816, 0.12),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: aurora_g,
-        warning: aurora_y,
-        error: aurora_r,
-        info: frost1,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-fn tokyonight() -> ThemeColors {
-    let bg = Color::from_rgb(0.102, 0.110, 0.176); // #1a1b2e approx
-    let bg_dark = Color::from_rgb(0.063, 0.071, 0.129); // #16161e
-    let bg1 = Color::from_rgb(0.145, 0.153, 0.224); // #24283b
-    let bg2 = Color::from_rgb(0.200, 0.212, 0.302); // #292e42 approx
-    let fg = Color::from_rgb(0.757, 0.827, 0.922); // #c0caf5
-    let fg_dark = Color::from_rgb(0.627, 0.686, 0.761); // #a9b1d6
-    let comment = Color::from_rgb(0.337, 0.376, 0.502); // #565f89
-    let red = Color::from_rgb(0.969, 0.471, 0.518); // #f7768e
-    let green = Color::from_rgb(0.451, 0.839, 0.506); // #73daca approx 9ece6a
-    let green2 = Color::from_rgb(0.620, 0.808, 0.416); // #9ece6a
-    let blue = Color::from_rgb(0.486, 0.631, 0.984); // #7aa2f7
-    let blue2 = Color::from_rgb(0.478, 0.718, 0.957); // #7dcfff
-    let purple = Color::from_rgb(0.733, 0.518, 0.969); // #bb9af7
-    #[allow(clippy::approx_constant)] // 0.318 is an intentional color value, not FRAC_1_PI
-    let orange = Color::from_rgb(1.0, 0.608, 0.318); // #ff9e64
-
-    let yellow = Color::from_rgb(0.878, 0.769, 0.459); // #e0af68
-    let cyan = Color::from_rgb(0.486, 0.863, 0.871); // #7dcfff approx
-
-    let syntax = SyntaxColors {
-        comment,
-        keyword: purple,
-        function: blue,
-        type_name: blue2,
-        string: green2,
-        number: orange,
-        constant: orange,
-        variable: fg,
-        property: cyan,
-        operator: red,
-        punctuation: comment,
-    };
-    let syn = build_syntax_theme("TokyoNight", fg, bg, fg, bg1, &syntax);
-
-    ThemeColors {
-        bg_primary: bg1,
-        bg_secondary: bg_dark,
-        bg_editor: bg,
-        bg_tab_active: bg1,
-        bg_tab_inactive: bg_dark,
-        bg_status_bar: bg_dark,
-        bg_tab_bar: bg_dark,
-        bg_hover: bg2,
-        bg_pressed: bg2,
-        bg_drag_handle: bg1,
-        text_primary: fg,
-        text_secondary: fg_dark,
-        text_muted: fg_dark,
-        text_dim: comment,
-        text_placeholder: comment,
-        border_subtle: bg2,
-        border_very_subtle: bg1,
-        selection: Color::from_rgba(0.486, 0.631, 0.984, 0.3),
-        shadow_dark: Color::from_rgba(0.063, 0.071, 0.129, 0.5),
-        shadow_light: Color::from_rgba(0.200, 0.212, 0.302, 0.08),
-        editor_style: editor_style(
-            bg,
-            fg,
-            bg1,
-            bg2,
-            fg_dark,
-            bg,
-            blue,
-            Color::from_rgba(0.486, 0.631, 0.984, 0.12),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-fn ayu_dark() -> ThemeColors {
-    let bg = Color::from_rgb(0.051, 0.071, 0.098); // #0d1117 approx #0a0e14
-    let bg1 = Color::from_rgb(0.078, 0.098, 0.133); // #131721 approx
-    let bg2 = Color::from_rgb(0.110, 0.133, 0.169); // #1c2027 approx
-    let bg3 = Color::from_rgb(0.180, 0.200, 0.235); // #2d3640 approx
-    let fg = Color::from_rgb(0.710, 0.773, 0.827); // #b3b1ad approx #bfbdb6
-    let fg2 = Color::from_rgb(0.561, 0.612, 0.659); // #acb6bf approx
-    let comment = Color::from_rgb(0.345, 0.396, 0.459); // #626a73 approx
-    let red = Color::from_rgb(0.965, 0.333, 0.357); // #f07178
-    let green = Color::from_rgb(0.667, 0.808, 0.357); // #aad94c
-    let orange = Color::from_rgb(1.0, 0.702, 0.333); // #ffb454
-    let yellow = Color::from_rgb(0.898, 0.745, 0.412); // #e6b450 approx
-    let blue = Color::from_rgb(0.224, 0.651, 0.925); // #39bae6
-    let purple = Color::from_rgb(0.827, 0.639, 0.925); // #d2a6ff
-    let cyan = Color::from_rgb(0.588, 0.875, 0.816); // #95e6cb
-
-    let syntax = SyntaxColors {
-        comment,
-        keyword: orange,
-        function: blue,
-        type_name: cyan,
-        string: green,
-        number: purple,
-        constant: orange,
-        variable: fg,
-        property: yellow,
-        operator: red,
-        punctuation: comment,
-    };
-    let syn = build_syntax_theme("Ayu Dark", fg, bg, fg, bg2, &syntax);
-
-    ThemeColors {
-        bg_primary: bg2,
-        bg_secondary: bg1,
-        bg_editor: bg,
-        bg_tab_active: bg2,
-        bg_tab_inactive: bg1,
-        bg_status_bar: bg1,
-        bg_tab_bar: bg1,
-        bg_hover: bg2,
-        bg_pressed: bg3,
-        bg_drag_handle: bg2,
-        text_primary: fg,
-        text_secondary: fg,
-        text_muted: fg2,
-        text_dim: comment,
-        text_placeholder: comment,
-        border_subtle: bg3,
-        border_very_subtle: bg2,
-        selection: Color::from_rgba(0.224, 0.651, 0.925, 0.3),
-        shadow_dark: Color::from_rgba(0.0, 0.0, 0.0, 0.5),
-        shadow_light: Color::from_rgba(0.180, 0.200, 0.235, 0.08),
-        editor_style: editor_style(
-            bg,
-            fg,
-            bg1,
-            bg2,
-            fg2,
-            bg,
-            blue,
-            Color::from_rgba(0.224, 0.651, 0.925, 0.12),
-        ),
-        accent: syntax.keyword,
-        on_accent: readable_on(syntax.keyword),
-        success: green,
-        warning: yellow,
-        error: red,
-        info: blue,
-        syntax,
-        syntax_theme: syn,
-    }
-}
-
-/// Helper to build a syntax theme from key colors.
 /// The scope rules for `c`. `fg` colours bold and italic markup.
 fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
     let none = FontStyle::empty();
@@ -1469,14 +965,8 @@ fn syntax_scopes(c: &SyntaxColors, fg: Color) -> Vec<ThemeItem> {
     ]
 }
 
-fn build_syntax_theme(
-    name: &str,
-    fg: Color,
-    bg: Color,
-    caret: Color,
-    line_hl: Color,
-    syntax: &SyntaxColors,
-) -> SynTheme {
+fn build_syntax_theme(name: &str, syntax: &SyntaxColors) -> SynTheme {
+    let fg = syntax.foreground;
     let scopes = syntax_scopes(syntax, fg);
 
     SynTheme {
@@ -1484,9 +974,9 @@ fn build_syntax_theme(
         author: None,
         settings: ThemeSettings {
             foreground: Some(to_syn(fg)),
-            background: Some(to_syn(bg)),
-            caret: Some(to_syn(caret)),
-            line_highlight: Some(to_syn(line_hl)),
+            background: Some(to_syn(syntax.background)),
+            caret: Some(to_syn(syntax.caret)),
+            line_highlight: Some(to_syn(syntax.line_highlight)),
             selection: Some(SynColor {
                 r: (fg.r * 255.0) as u8,
                 g: (fg.g * 255.0) as u8,
@@ -1571,20 +1061,23 @@ mod tests {
         Ok(())
     }
 
+    fn entries(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
     #[test]
-    fn test_from_lua_theme_malformed_colours_fall_back_to_defaults() {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let defaults = ThemeColors::from_lua_theme(&LuaTheme::default());
-        let broken = LuaTheme {
-            base: "#fff".to_string(),
-            mantle: "".to_string(),
-            text: "aé123".to_string(),
-            blue: "not a colour".to_string(),
-            ..LuaTheme::default()
-        };
-
-        let theme = ThemeColors::from_lua_theme(&broken);
+    fn test_theme_from_entries_malformed_colours_fall_back_to_defaults() {
+        let defaults = ThemeColors::from_palette("Custom", &Palette::default());
+        let (theme, problems) = theme_from_entries(
+            "Custom",
+            &entries(&[
+                ("base", "#fff"),
+                ("mantle", ""),
+                ("text", "aé123"),
+                ("blue", "nope"),
+            ]),
+        );
+        assert_eq!(problems.len(), 4, "{problems:?}");
         assert_eq!(theme.bg_editor, defaults.bg_editor);
         assert_eq!(theme.bg_primary, defaults.bg_primary);
         assert_eq!(theme.text_primary, defaults.text_primary);
@@ -1592,16 +1085,78 @@ mod tests {
     }
 
     #[test]
-    fn test_from_lua_theme_valid_colour_is_used() -> Result<(), String> {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let lua = LuaTheme {
-            base: "#102030".to_string(),
-            ..LuaTheme::default()
-        };
-        let theme = ThemeColors::from_lua_theme(&lua);
-        assert_eq!(theme.bg_editor, parse_hex_color("#102030")?);
+    fn test_theme_from_entries_legacy_and_slot_names_agree() -> Result<(), String> {
+        let (legacy, p1) = theme_from_entries("A", &entries(&[("base", "#102030")]));
+        let (slot, p2) = theme_from_entries("A", &entries(&[("bg2", "#102030")]));
+        assert!(p1.is_empty() && p2.is_empty());
+        assert_eq!(legacy.bg_editor, parse_hex_color("#102030")?);
+        assert_eq!(legacy.bg_editor, slot.bg_editor);
         Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_token_overrides_win_over_palette() -> Result<(), String> {
+        let (theme, problems) = theme_from_entries(
+            "A",
+            &entries(&[("tab.active.background", "#ff0000"), ("bg3", "#00ff00")]),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.bg_tab_active, parse_hex_color("#ff0000")?);
+        // bg3 still reaches the tokens that weren't overridden.
+        assert_eq!(theme.bg_drag_handle, parse_hex_color("#00ff00")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_syntax_token_rebuilds_highlighting() -> Result<(), String> {
+        let (theme, problems) = theme_from_entries("A", &entries(&[("syntax.string", "#ff0000")]));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(theme.syntax.string, parse_hex_color("#ff0000")?);
+        Ok(())
+    }
+
+    #[test]
+    fn test_theme_from_entries_ignores_unused_legacy_keys_silently() {
+        let (_, problems) = theme_from_entries(
+            "A",
+            &entries(&[("teal", "#123456"), ("flamingo", "#123456")]),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+
+    #[test]
+    fn test_theme_from_entries_unknown_key_suggests() {
+        let (_, problems) = theme_from_entries("A", &entries(&[("purpel", "#123456")]));
+        assert_eq!(
+            problems,
+            vec!["unknown colour `purpel` (did you mean `purple`?)".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_palette_default_matches_from_palette_default_theme() {
+        let (theme, problems) = theme_from_entries("Custom", &[]);
+        assert!(problems.is_empty());
+        let expected = ThemeColors::from_palette("Custom", &Palette::default());
+        assert_eq!(theme.bg_editor, expected.bg_editor);
+        assert_eq!(theme.syntax, expected.syntax);
+    }
+
+    #[test]
+    fn test_palette_slot_mut_covers_every_slot() {
+        let mut palette = Palette::default();
+        for slot in PALETTE_SLOTS {
+            assert!(palette.slot_mut(slot).is_some(), "{slot}");
+        }
+    }
+
+    #[test]
+    fn test_legacy_palette_slot_targets_exist() {
+        let mut palette = Palette::default();
+        for key in LEGACY_PALETTE_KEYS {
+            let slot = legacy_palette_slot(key).unwrap_or("missing");
+            assert!(palette.slot_mut(slot).is_some(), "{key} -> {slot}");
+        }
     }
 
     #[test]
@@ -1650,6 +1205,7 @@ mod tests {
         assert_eq!(edit_distance("abc", "abd"), 1);
         assert_eq!(edit_distance("abc", ""), 3);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("bsae", "base"), 1);
     }
 
     #[test]
@@ -1719,11 +1275,11 @@ mod tests {
 
     #[test]
     fn test_from_palette_uses_palette_slots() -> Result<(), String> {
-        use crate::config::theme_manager::ThemeColors as LuaTheme;
-
-        let mut palette = Palette::from_lua(&LuaTheme::default());
-        palette.purple = parse_hex_color("#ff00ff")?;
-        palette.bg2 = parse_hex_color("#010203")?;
+        let palette = Palette {
+            purple: parse_hex_color("#ff00ff")?,
+            bg2: parse_hex_color("#010203")?,
+            ..Palette::default()
+        };
         let theme = ThemeColors::from_palette("Test", &palette);
         assert_eq!(theme.syntax.keyword, palette.purple);
         assert_eq!(theme.accent, palette.purple);

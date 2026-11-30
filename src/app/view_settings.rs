@@ -357,8 +357,6 @@ impl App {
     pub(super) fn view_settings_preferences(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        use crate::theme::BUILTIN_THEMES;
-
         let heading = text("Preferences").size(18).color(theme().text_primary);
         let desc = text("Configure editor behavior, formatting, and appearance.")
             .size(TEXT_SM)
@@ -713,11 +711,7 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Center);
 
-        let all_themes: Vec<&str> = {
-            let mut v: Vec<&str> = BUILTIN_THEMES.to_vec();
-            v.push("Custom (theme.lua)");
-            v
-        };
+        let all_themes: Vec<&str> = self.theme_names.iter().map(String::as_str).collect();
 
         let dropdown_trigger = button(
             row![
