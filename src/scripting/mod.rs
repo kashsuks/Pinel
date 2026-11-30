@@ -108,7 +108,57 @@ pub enum EditorCommand {
     },
     /// Open a file in a tab.
     OpenPath(PathBuf),
+    /// `pinel.ui.notify`: show a toast.
+    Notify {
+        message: String,
+        level: NotifyLevel,
+    },
 }
+
+/// How a `pinel.ui.notify` toast looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyLevel {
+    /// Neutral information.
+    Info,
+    /// Something worked.
+    Success,
+    /// Something went wrong.
+    Error,
+}
+
+/// Which end of the status bar an item sits at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusAlign {
+    Left,
+    Right,
+}
+
+/// A status bar item a script added, as the status bar draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusItemView {
+    /// Identifies the item when it's clicked.
+    pub id: u64,
+    pub text: String,
+    pub align: StatusAlign,
+    /// Whether clicking runs something.
+    pub clickable: bool,
+}
+
+/// A status bar item and what clicking it does.
+struct StatusItem {
+    id: u64,
+    text: String,
+    align: StatusAlign,
+    on_click: Option<BindingAction>,
+}
+
+#[derive(Default)]
+struct StatusState {
+    next_id: u64,
+    items: Vec<StatusItem>,
+}
+
+type SharedStatus = Arc<Mutex<StatusState>>;
 
 /// The active editor as `pinel.buffer.current()` sees it. Lines and
 /// columns are 1-based, like in the status bar.
@@ -273,6 +323,7 @@ pub struct ScriptRuntime {
     commands: SharedCommands,
     handlers: SharedHandlers,
     buffer: SharedBuffer,
+    status: SharedStatus,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -295,6 +346,8 @@ impl ScriptRuntime {
             .map_err(|e| lua_error_message(&e))?;
         install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
         install_buffer(&lua, &queue, &buffer).map_err(|e| lua_error_message(&e))?;
+        let status: SharedStatus = Arc::new(Mutex::new(StatusState::default()));
+        install_ui_extras(&lua, &queue, &status, &commands).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
@@ -303,7 +356,44 @@ impl ScriptRuntime {
             commands,
             handlers,
             buffer,
+            status,
         })
+    }
+
+    /// Status bar items scripts added, in the order they were added.
+    pub fn status_items(&self) -> Vec<StatusItemView> {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items
+            .iter()
+            .map(|item| StatusItemView {
+                id: item.id,
+                text: item.text.clone(),
+                align: item.align,
+                clickable: item.on_click.is_some(),
+            })
+            .collect()
+    }
+
+    /// Runs what clicking status item `id` does, like a keymap binding.
+    pub fn click_status_item(&self, id: u64) -> Result<BindingOutcome, String> {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(item) = status.items.iter().find(|item| item.id == id) else {
+            return Err("that status bar item was removed".to_string());
+        };
+        match &item.on_click {
+            None => Err("that status bar item does nothing when clicked".to_string()),
+            Some(BindingAction::Command(name)) => Ok(BindingOutcome::RunCommand(name.clone())),
+            Some(BindingAction::Lua(key)) => {
+                let function: mlua::Function =
+                    self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
+                // Release the lock: the function may update this item.
+                drop(status);
+                function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
+                Ok(BindingOutcome::Ran)
+            },
+        }
     }
 
     /// Sets the active editor `pinel.buffer.current()` returns; `None` when
@@ -839,6 +929,122 @@ fn install_buffer(lua: &Lua, queue: &CommandQueue, buffer: &SharedBuffer) -> Lua
     pinel.set("editor", editor)
 }
 
+/// Installs `pinel.ui.notify(message, { level = ... })` and
+/// `pinel.ui.status_item({ text, align, command | on_click })`.
+fn install_ui_extras(
+    lua: &Lua,
+    queue: &CommandQueue,
+    status: &SharedStatus,
+    commands: &SharedCommands,
+) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let ui: mlua::Table = pinel.get("ui")?;
+
+    let notify_queue = Arc::clone(queue);
+    ui.set(
+        "notify",
+        lua.create_function(move |lua, (message, opts): (String, Option<mlua::Table>)| {
+            let level = match opts.map(|o| o.get::<Option<String>>("level")).transpose()?.flatten() {
+                None => NotifyLevel::Info,
+                Some(level) => match level.as_str() {
+                    "info" => NotifyLevel::Info,
+                    "success" => NotifyLevel::Success,
+                    "error" => NotifyLevel::Error,
+                    other => {
+                        return Err(located_error(
+                            lua,
+                            format!("notify: level must be \"info\", \"success\" or \"error\", got \"{other}\""),
+                        ))
+                    },
+                },
+            };
+            notify_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(EditorCommand::Notify { message, level });
+            Ok(())
+        })?,
+    )?;
+
+    let items = Arc::clone(status);
+    let known = Arc::clone(commands);
+    ui.set(
+        "status_item",
+        lua.create_function(move |lua, spec: mlua::Table| {
+            let text: String = spec
+                .get::<Option<String>>("text")?
+                .ok_or_else(|| located_error(lua, "status_item needs `text`"))?;
+            let align = match spec.get::<Option<String>>("align")?.as_deref() {
+                None | Some("right") => StatusAlign::Right,
+                Some("left") => StatusAlign::Left,
+                Some(other) => {
+                    return Err(located_error(
+                        lua,
+                        format!(
+                            "status_item: align must be \"left\" or \"right\", got \"{other}\""
+                        ),
+                    ))
+                },
+            };
+            let command = spec.get::<Option<String>>("command")?;
+            let on_click = spec.get::<Option<mlua::Function>>("on_click")?;
+            let action = match (command, on_click) {
+                (Some(_), Some(_)) => {
+                    return Err(located_error(
+                        lua,
+                        "status_item: give `command` or `on_click`, not both",
+                    ))
+                },
+                (Some(name), None) => {
+                    check_command_name(lua, &name, &known)?;
+                    Some(BindingAction::Command(name))
+                },
+                (None, Some(function)) => {
+                    Some(BindingAction::Lua(lua.create_registry_value(function)?))
+                },
+                (None, None) => None,
+            };
+
+            let id = {
+                let mut state = items.lock().unwrap_or_else(|e| e.into_inner());
+                state.next_id += 1;
+                let id = state.next_id;
+                state.items.push(StatusItem {
+                    id,
+                    text,
+                    align,
+                    on_click: action,
+                });
+                id
+            };
+
+            // The handle scripts keep: item:set_text("…"), item:remove().
+            let handle = lua.create_table()?;
+            handle.set("id", id)?;
+            let state = Arc::clone(&items);
+            handle.set(
+                "set_text",
+                lua.create_function(move |_, (_, text): (mlua::Table, String)| {
+                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
+                        item.text = text;
+                    }
+                    Ok(())
+                })?,
+            )?;
+            let state = Arc::clone(&items);
+            handle.set(
+                "remove",
+                lua.create_function(move |_, _: mlua::Table| {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).items.retain(|i| i.id != id);
+                    Ok(())
+                })?,
+            )?;
+            Ok(handle)
+        })?,
+    )
+}
+
 /// Installs `pinel.on(event, function)`. Needs `pinel` to exist already.
 fn install_events(lua: &Lua, handlers: &SharedHandlers) -> LuaResult<()> {
     let pinel: mlua::Table = lua.globals().get("pinel")?;
@@ -1164,6 +1370,92 @@ mod tests {
             selection: "main".into(),
         }));
         Ok(runtime)
+    }
+
+    #[test]
+    fn test_notify_levels() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.ui.notify("hi") pinel.ui.notify("ok", { level = "success" })
+               pinel.ui.notify("bad", { level = "error" })"#,
+            "init.lua",
+        )?;
+        let levels: Vec<NotifyLevel> = runtime
+            .take_commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                EditorCommand::Notify { level, .. } => Some(level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            levels,
+            vec![NotifyLevel::Info, NotifyLevel::Success, NotifyLevel::Error]
+        );
+        let err = runtime
+            .run(r#"pinel.ui.notify("x", { level = "warn" })"#, "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("level must be"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_add_update_remove() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"branch = pinel.ui.status_item({ text = "main", align = "left" })
+               clock = pinel.ui.status_item({ text = "12:00", command = "Toggle Terminal" })
+               branch:set_text("dev")"#,
+            "init.lua",
+        )?;
+        let items = runtime.status_items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            (items[0].text.as_str(), items[0].align, items[0].clickable),
+            ("dev", StatusAlign::Left, false)
+        );
+        assert_eq!(
+            (items[1].align, items[1].clickable),
+            (StatusAlign::Right, true)
+        );
+        assert_eq!(
+            runtime.click_status_item(items[1].id)?,
+            BindingOutcome::RunCommand("Toggle Terminal".into())
+        );
+        runtime.run("branch:remove() branch:set_text('gone')", "x")?;
+        assert_eq!(runtime.status_items().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_on_click_runs_lua() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"item = pinel.ui.status_item({ text = "0", on_click = function()
+                   item:set_text("1") pinel.ui.notify("clicked") end })"#,
+            "init.lua",
+        )?;
+        let id = runtime.status_items()[0].id;
+        assert_eq!(runtime.click_status_item(id)?, BindingOutcome::Ran);
+        assert_eq!(runtime.status_items()[0].text, "1");
+        assert_eq!(runtime.take_commands().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_rejects_bad_specs() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        for (script, expected) in [
+            ("pinel.ui.status_item({})", "needs `text`"),
+            ("pinel.ui.status_item({ text = 'x', align = 'top' })", "align must be"),
+            ("pinel.ui.status_item({ text = 'x', command = 'Nope' })", "unknown command"),
+            ("pinel.ui.status_item({ text = 'x', command = 'Save File', on_click = function() end })", "not both"),
+        ] {
+            let err = runtime.run(script, "init.lua").err().unwrap_or_default();
+            assert!(err.contains(expected), "{script}: {err}");
+        }
+        Ok(())
     }
 
     #[test]
