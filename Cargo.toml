@@ -13,7 +13,7 @@ repository = "https://github.com/kashsuks/Pinel"
 readme = "README.md"
 keywords = ["editor", "terminal", "iced"]
 categories = ["development-tools"]
-include = ["src/**/*", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**/*", "DOCS/*.md", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = []
