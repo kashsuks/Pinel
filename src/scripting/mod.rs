@@ -25,11 +25,17 @@ pub const RESTRICTED_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 /// A readable message for a Lua error: Lua's own `file:line: message`
 /// without mlua's "syntax error:" / "runtime error:" prefix or traceback.
 pub fn lua_error_message(err: &mlua::Error) -> String {
-    match err {
+    let message = match err {
         mlua::Error::SyntaxError { message, .. } => message.clone(),
         mlua::Error::RuntimeError(message) => message.clone(),
-        mlua::Error::CallbackError { cause, .. } => lua_error_message(cause),
+        mlua::Error::CallbackError { cause, .. } => return lua_error_message(cause),
         other => other.to_string(),
+    };
+    // Errors from Lua functions called from Rust carry a traceback; the first
+    // line already says where it went wrong.
+    match message.split_once("\nstack traceback:") {
+        Some((first, _)) => first.to_string(),
+        None => message,
     }
 }
 
@@ -134,6 +140,76 @@ struct UserCommand {
 
 type SharedCommands = Arc<Mutex<Vec<UserCommand>>>;
 
+/// Event handlers registered with `pinel.on`, in registration order.
+type SharedHandlers = Arc<Mutex<Vec<(String, mlua::RegistryKey)>>>;
+
+/// Events `pinel.on` accepts.
+pub const EVENTS: &[&str] = &[
+    "buffer_open",
+    "buffer_save",
+    "buffer_close",
+    "tab_changed",
+    "theme_changed",
+    "startup_done",
+];
+
+/// What an event handler is told about the event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventPayload {
+    /// No details (`startup_done`, or `tab_changed` to no tab).
+    None,
+    /// A file in an editor tab.
+    Buffer {
+        /// Absolute path.
+        path: PathBuf,
+        /// File name shown on the tab.
+        name: String,
+        /// File extension, e.g. `rs`, or empty.
+        language: String,
+    },
+    /// The active theme.
+    Theme {
+        /// Theme name.
+        name: String,
+    },
+}
+
+impl EventPayload {
+    /// The payload for the file at `path`.
+    pub fn buffer(path: &std::path::Path) -> Self {
+        EventPayload::Buffer {
+            path: path.to_path_buf(),
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            language: path
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn to_lua(&self, lua: &Lua) -> LuaResult<Value> {
+        match self {
+            EventPayload::None => Ok(Value::Nil),
+            EventPayload::Buffer {
+                path,
+                name,
+                language,
+            } => {
+                let t = lua.create_table()?;
+                t.set("path", path.to_string_lossy().into_owned())?;
+                t.set("name", name.as_str())?;
+                t.set("language", language.as_str())?;
+                Ok(Value::Table(t))
+            },
+            EventPayload::Theme { name } => {
+                let t = lua.create_table()?;
+                t.set("name", name.as_str())?;
+                Ok(Value::Table(t))
+            },
+        }
+    }
+}
+
 /// What running a keymap binding asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingOutcome {
@@ -158,6 +234,7 @@ pub struct ScriptRuntime {
     options: OptionSnapshot,
     keymap: SharedKeymap,
     commands: SharedCommands,
+    handlers: SharedHandlers,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -174,15 +251,54 @@ impl ScriptRuntime {
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
         let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
+        let handlers: SharedHandlers = Arc::new(Mutex::new(Vec::new()));
         install_api(&lua, &queue, &options, &keymap, &commands)
             .map_err(|e| lua_error_message(&e))?;
+        install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
             options,
             keymap,
             commands,
+            handlers,
         })
+    }
+
+    /// Whether any `pinel.on` handler is registered, so the app can skip
+    /// tracking events nobody listens to.
+    pub fn has_handlers(&self) -> bool {
+        !self.handlers.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Calls every handler for `event` with `payload`, in registration order.
+    /// A handler that errors doesn't stop the others; its error is returned,
+    /// naming the event.
+    pub fn emit(&self, event: &str, payload: &EventPayload) -> Vec<String> {
+        let functions: Vec<mlua::Function> = {
+            let handlers = self.handlers.lock().unwrap_or_else(|e| e.into_inner());
+            handlers
+                .iter()
+                .filter(|(name, _)| name == event)
+                .filter_map(|(_, key)| self.lua.registry_value(key).ok())
+                .collect()
+        };
+        if functions.is_empty() {
+            return Vec::new();
+        }
+        let argument = match payload.to_lua(&self.lua) {
+            Ok(argument) => argument,
+            Err(err) => return vec![format!("{event}: {}", lua_error_message(&err))],
+        };
+        functions
+            .into_iter()
+            .filter_map(|function| {
+                function
+                    .call::<()>(argument.clone())
+                    .err()
+                    .map(|err| format!("{} (in {event} handler)", lua_error_message(&err)))
+            })
+            .collect()
     }
 
     /// Name and description of every registered command, in order.
@@ -534,6 +650,36 @@ fn install_commands(
     pinel.set("commands", table)
 }
 
+/// Installs `pinel.on(event, function)`. Needs `pinel` to exist already.
+fn install_events(lua: &Lua, handlers: &SharedHandlers) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let handlers = Arc::clone(handlers);
+    pinel.set(
+        "on",
+        lua.create_function(move |lua, (event, function): (String, mlua::Function)| {
+            if !EVENTS.contains(&event.as_str()) {
+                let guess = EVENTS
+                    .iter()
+                    .map(|e| (crate::theme::edit_distance(&event, e), *e))
+                    .filter(|(d, _)| *d <= 3)
+                    .min_by_key(|(d, _)| *d);
+                return Err(located_error(
+                    lua,
+                    match guess {
+                        Some((_, guess)) => {
+                            format!("unknown event {event} (did you mean {guess}?)")
+                        },
+                        None => format!("unknown event {event} (events: {})", EVENTS.join(", ")),
+                    },
+                ));
+            }
+            let key = lua.create_registry_value(function)?;
+            handlers.lock().unwrap_or_else(|e| e.into_inner()).push((event, key));
+            Ok(())
+        })?,
+    )
+}
+
 /// Installs the global `pinel` table.
 fn install_api(
     lua: &Lua,
@@ -660,6 +806,16 @@ pub fn eval_script(source: &str) -> Result<Vec<EditorCommand>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_lua_error_message_drops_traceback() -> LuaResult<()> {
+        let lua = Lua::new();
+        let f: mlua::Function =
+            lua.load("return function() error('bad') end").set_name("=x.lua").eval()?;
+        let message = f.call::<()>(()).err().as_ref().map(lua_error_message).unwrap_or_default();
+        assert_eq!(message, "x.lua:1: bad");
+        Ok(())
+    }
 
     #[test]
     fn test_lua_error_message_strips_prefix() -> LuaResult<()> {
@@ -805,6 +961,77 @@ mod tests {
         let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
         assert!(err.contains("theme can't be set to a table"), "{err}");
         Ok(())
+    }
+
+    #[test]
+    fn test_on_handlers_receive_payload_in_order() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"seen = {}
+               pinel.on("buffer_save", function(buf) table.insert(seen, "a:" .. buf.name .. ":" .. buf.language) end)
+               pinel.on("buffer_save", function(buf) table.insert(seen, "b:" .. buf.path) end)
+               pinel.on("buffer_open", function() table.insert(seen, "open") end)"#,
+            "init.lua",
+        )?;
+        assert!(runtime.has_handlers());
+        let errors = runtime.emit(
+            "buffer_save",
+            &EventPayload::buffer(std::path::Path::new("/tmp/x/main.rs")),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        runtime.run(
+            r#"assert(#seen == 2, "count " .. #seen) assert(seen[1] == "a:main.rs:rs", seen[1])
+               assert(seen[2] == "b:/tmp/x/main.rs", seen[2])"#,
+            "check",
+        )
+    }
+
+    #[test]
+    fn test_on_handler_error_does_not_stop_others() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.on("theme_changed", function() error("boom") end)
+               pinel.on("theme_changed", function(t) pinel.ui.set_sidebar_width(#t.name * 100) end)"#,
+            "init.lua",
+        )?;
+        let errors = runtime.emit(
+            "theme_changed",
+            &EventPayload::Theme {
+                name: "Nord".into(),
+            },
+        );
+        assert_eq!(
+            errors,
+            vec!["init.lua:1: boom (in theme_changed handler)".to_string()]
+        );
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::SetSidebarWidth(w)] if *w == 400.0
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_on_unknown_event_suggests() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        assert!(!runtime.has_handlers());
+        let err = runtime
+            .run(r#"pinel.on("buffer_saved", function() end)"#, "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("did you mean buffer_save?"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_emit_with_no_payload_passes_nil() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.on("startup_done", function(x) assert(x == nil) ok = true end)"#,
+            "init.lua",
+        )?;
+        assert!(runtime.emit("startup_done", &EventPayload::None).is_empty());
+        runtime.run("assert(ok)", "check")
     }
 
     #[test]
