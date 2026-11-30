@@ -194,6 +194,8 @@ pub enum Message {
     DismissNotification,
     /// Periodic check for saved theme files, to reload the active theme.
     ThemeFilesTick,
+    /// A chord bound with `pinel.keymap.set` was pressed; run binding `index`.
+    RunKeymapBinding(usize),
     ModifierStateChanged(iced::keyboard::Modifiers),
     LspTick,
     AutosaveTick,

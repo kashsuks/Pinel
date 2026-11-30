@@ -367,6 +367,13 @@ pub struct App {
     system_appearance: Option<iced::theme::Mode>,
     /// Lua runtime `init.lua` ran in, kept for the session.
     script_runtime: Option<scripting::ScriptRuntime>,
+    /// Commands `pinel.commands.run` asked for, run by `take_script_tasks`.
+    pending_script_runs: Vec<String>,
+    /// How many more `pinel.commands.run` calls the current user action may
+    /// make, so a command that runs itself can't loop forever.
+    script_run_budget: u32,
+    /// Options `init.lua` set with `pinel.opt`, kept out of preferences.lua.
+    script_option_overrides: Vec<crate::config::preferences::ScriptOverride>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -414,6 +421,10 @@ pub struct App {
     #[cfg(feature = "unstable-comet")]
     developer_panel_visible: bool,
 }
+
+/// How many `pinel.commands.run` calls one user action (a key press, a
+/// palette pick, loading `init.lua`) may make in a row.
+const SCRIPT_RUN_BUDGET: u32 = 64;
 
 /// Saved theme names that mean "the default theme": empty, `default`, and
 /// `Custom (init.lua)`, which older versions saved when `init.lua` set a
@@ -621,6 +632,9 @@ impl Default for App {
             last_theme_problem: None,
             system_appearance: None,
             script_runtime: None,
+            pending_script_runs: Vec::new(),
+            script_run_budget: SCRIPT_RUN_BUDGET,
+            script_option_overrides: Vec::new(),
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -829,7 +843,8 @@ impl App {
     /// applies the commands it queued. Returns problems to show the user.
     pub(super) fn run_init_script(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
-        let startup_script = scripting::load_startup_script();
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        let startup_script = scripting::load_startup_script(&self.editor_preferences);
         // Only the unstable-comet developer log reads these.
         #[cfg(not(feature = "unstable-comet"))]
         let _ = (&startup_script.path, &startup_script.source);
@@ -868,19 +883,160 @@ impl App {
         }
 
         self.script_runtime = startup_script.runtime;
+        let user_commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::user_commands)
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(name, description)| crate::features::command_palette::Command {
+                    name,
+                    description,
+                },
+            )
+            .collect();
+        self.command_palette.set_user_commands(user_commands);
+        scripting::keymap::publish(
+            self.script_runtime
+                .as_ref()
+                .map(scripting::ScriptRuntime::user_keymap)
+                .unwrap_or_default(),
+        );
         problems
+    }
+
+    /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
+    /// function whose queued commands are then applied.
+    pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_binding(index) {
+            Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
+            Ok(scripting::BindingOutcome::Ran) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Err(err) => {
+                // Anything queued before the error still applies.
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the command registered as `name` with `pinel.commands.register`.
+    pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_user_command(name) {
+            Ok(true) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Ok(false) => iced::Task::none(),
+            Err(err) => {
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the commands `pinel.commands.run` queued, returning their tasks.
+    pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
+        let mut tasks = Vec::new();
+        // Running one can queue more; the run budget bounds this.
+        while !self.pending_script_runs.is_empty() {
+            for name in std::mem::take(&mut self.pending_script_runs) {
+                tasks.push(self.execute_palette_command(&name));
+            }
+        }
+        iced::Task::batch(tasks)
+    }
+
+    /// Resets the `pinel.commands.run` budget at the start of a user action.
+    pub(super) fn reset_script_run_budget(&mut self) {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+    }
+
+    /// Applies commands Lua queued since the last call, reporting problems.
+    pub(super) fn apply_queued_script_commands(&mut self) {
+        let commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::take_commands)
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        for command in commands {
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(err);
+            }
+        }
+        if let Some(message) = config_problems_message(&problems) {
+            self.notification = Some(Notification::error(message));
+        }
+    }
+
+    /// Preferences as they should be written to disk: without options
+    /// `init.lua` set (see [`crate::config::preferences::preferences_to_save`]).
+    pub(super) fn preferences_to_save(&self) -> crate::config::preferences::EditorPreferences {
+        crate::config::preferences::preferences_to_save(
+            &self.editor_preferences,
+            &self.script_option_overrides,
+        )
+    }
+
+    /// Writes preferences.lua, leaving out options `init.lua` set.
+    pub(super) fn save_preferences(&self) -> std::io::Result<()> {
+        prefs::save_preferences(&self.preferences_to_save())
+    }
+
+    /// Updates whatever depends on option `name` after it changed: open
+    /// editors, the terminal, or the active theme.
+    pub(super) fn apply_option_change(&mut self, name: &str) {
+        match name {
+            "font_size" | "terminal_font_size" | "medium_code_font" => {
+                self.apply_typography_to_tabs()
+            },
+            "tab_size" | "use_spaces" => self.apply_indent_style_to_tabs(),
+            "auto_indent" => self.apply_auto_indent_to_tabs(),
+            "show_whitespace" => self.apply_show_whitespace_to_tabs(),
+            "line_number_width" => self.apply_line_number_width_to_tabs(),
+            "vim_mode" => self.apply_vim_mode_to_tabs(),
+            "theme" | "follow_system_appearance" | "light_theme" | "dark_theme" => {
+                self.apply_preferred_theme()
+            },
+            // Read directly where they're used.
+            _ => {},
+        }
     }
 
     /// Reapplies the theme from preferences, then reruns `init.lua` in a fresh
     /// runtime, so edits to `init.lua` take effect without restarting and
     /// removed lines stop applying.
-    pub(super) fn reload_config(&mut self) {
+    pub(super) fn reload_config(&mut self) -> iced::Task<Message> {
+        // Undo what the old init.lua set with pinel.opt, so removed lines stop
+        // applying; the new run sets them again.
+        let saved = self.preferences_to_save();
+        for o in std::mem::take(&mut self.script_option_overrides) {
+            if let Some(value) = saved.get_option(&o.name) {
+                if self.editor_preferences.set_option(&o.name, value).is_ok() {
+                    self.apply_option_change(&o.name);
+                }
+            }
+        }
         self.apply_preferred_theme();
         let problems = self.run_init_script();
         self.notification = Some(match config_problems_message(&problems) {
             Some(message) => Notification::error(message),
             None => Notification::success("Config reloaded"),
         });
+        self.take_script_tasks()
     }
 
     /// Applies the theme chosen in preferences: the light or dark theme when
@@ -1308,6 +1464,33 @@ impl App {
             },
             EditorCommand::SetSidebarWidth(width) => {
                 self.set_active_panel_width(width);
+            },
+            EditorCommand::RunCommand(name) => {
+                if self.script_run_budget == 0 {
+                    return Err(format!(
+                        "pinel.commands.run(\"{name}\"): stopped after {SCRIPT_RUN_BUDGET} runs in a row; does a command run itself?"
+                    ));
+                }
+                self.script_run_budget -= 1;
+                self.pending_script_runs.push(name);
+            },
+            EditorCommand::SetOption { name, value } => {
+                let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)
+                {
+                    Some(existing) => existing.file_value.clone(),
+                    None => self
+                        .editor_preferences
+                        .get_option(&name)
+                        .ok_or_else(|| format!("unknown option {name}"))?,
+                };
+                self.editor_preferences.set_option(&name, value.clone())?;
+                self.script_option_overrides.retain(|o| o.name != name);
+                self.script_option_overrides.push(crate::config::preferences::ScriptOverride {
+                    name: name.clone(),
+                    file_value,
+                    script_value: value,
+                });
+                self.apply_option_change(&name);
             },
         }
         Ok(())
