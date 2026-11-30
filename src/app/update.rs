@@ -547,8 +547,6 @@ impl App {
     /// * `message` - The event to process.
     #[allow(clippy::arc_with_non_send_sync)]
     pub fn update(&mut self, message: Message) -> iced::Task<Message> {
-        // Only worth tracking when init.lua listens with pinel.on.
-        let events_before = self.has_event_handlers().then(|| self.event_snapshot());
         let previous = (
             self.active_tab,
             self.tabs.len(),
@@ -572,16 +570,7 @@ impl App {
         } else {
             task
         };
-        let task = match events_before {
-            Some(before) => {
-                let after = self.event_snapshot();
-                for (event, payload) in crate::app::diff_events(&before, &after) {
-                    self.queue_event(event, payload);
-                }
-                iced::Task::batch([task, self.emit_pending_events()])
-            },
-            None => task,
-        };
+        let task = iced::Task::batch([task, self.raise_script_events()]);
         self.sync_activity_state(task)
     }
 

@@ -377,6 +377,9 @@ pub struct App {
     script_run_budget_reset_at: Instant,
     /// `pinel.on` events waiting to be sent to handlers after this message.
     pending_events: Vec<(&'static str, scripting::EventPayload)>,
+    /// State when events were last worked out, so changes made between
+    /// messages (including by handlers) aren't missed.
+    last_event_snapshot: Option<EventSnapshot>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -681,6 +684,7 @@ impl Default for App {
             script_run_budget: SCRIPT_RUN_BUDGET,
             script_run_budget_reset_at: Instant::now(),
             pending_events: Vec::new(),
+            last_event_snapshot: None,
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -1021,6 +1025,33 @@ impl App {
         if self.has_event_handlers() {
             self.pending_events.push((event, payload));
         }
+    }
+
+    /// Works out events since the last call and sends them to `pinel.on`
+    /// handlers. Handlers can change things too (open a file, switch theme),
+    /// so this repeats until nothing new happens, up to a few rounds.
+    pub(super) fn raise_script_events(&mut self) -> iced::Task<Message> {
+        const MAX_ROUNDS: usize = 8;
+        if !self.has_event_handlers() {
+            self.last_event_snapshot = None;
+            self.pending_events.clear();
+            return iced::Task::none();
+        }
+        let mut tasks = Vec::new();
+        for _ in 0..MAX_ROUNDS {
+            let now = self.event_snapshot();
+            // No baseline yet (handlers just registered): start from here.
+            let before =
+                self.last_event_snapshot.replace(now.clone()).unwrap_or_else(|| now.clone());
+            for (event, payload) in diff_events(&before, &now) {
+                self.queue_event(event, payload);
+            }
+            if self.pending_events.is_empty() {
+                break;
+            }
+            tasks.push(self.emit_pending_events());
+        }
+        iced::Task::batch(tasks)
     }
 
     /// Sends queued events to their handlers, applies what the handlers
