@@ -1,10 +1,11 @@
 //! drawing the lanes and dots of the commit graph
 
+use crate::theme::ui_text;
 use iced::{
     mouse,
     widget::{
         canvas::{self, Canvas, Frame, Geometry, Path, Stroke},
-        container, mouse_area, row, text,
+        container, mouse_area, row,
     },
     Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Theme,
 };
@@ -15,7 +16,7 @@ use crate::{
         git_graph::{GraphRow, Segment},
     },
     message::Message,
-    theme::{theme, TEXT_SM, TEXT_XS},
+    theme::{text_sm, text_xs, theme},
 };
 
 /// height of one commit row, shared with the text beside the graph
@@ -129,10 +130,14 @@ impl<Message> canvas::Program<Message> for RowProgram<'_> {
 }
 
 /// rough width of one character at the subject's text size
-// Calibrated for subject text at TEXT_SM; re-tune if that size changes.
-const SUBJECT_CHAR_WIDTH: f32 = TEXT_SM * 0.56;
+// Calibrated for subject text at text_sm(); re-tune if that size changes.
+fn subject_char_width() -> f32 {
+    text_sm() * 0.56
+}
 /// rough width of one character at the pill's text size
-const PILL_CHAR_WIDTH: f32 = TEXT_XS * 0.56;
+fn pill_char_width() -> f32 {
+    text_xs() * 0.56
+}
 /// padding and gap around a pill's text
 const PILL_CHROME: f32 = 14.0;
 /// most pills shown on one commit before the rest fold into `+N`
@@ -206,7 +211,7 @@ pub fn pill_char_budget(panel_width: f32, lanes: usize, refs: &[GitRef]) -> usiz
     }
     let room = panel_width - PANEL_CHROME - graph_width(lanes) - CELL_GAP;
     let per_pill = room.max(0.0) / 2.0 / pills as f32 - PILL_CHROME - CELL_GAP;
-    ((per_pill.max(0.0) / PILL_CHAR_WIDTH) as usize).clamp(MIN_PILL_CHARS, MAX_PILL_CHARS)
+    ((per_pill.max(0.0) / pill_char_width()) as usize).clamp(MIN_PILL_CHARS, MAX_PILL_CHARS)
 }
 
 /// pixels the pills for these refs take up, including the `+N` marker
@@ -215,13 +220,13 @@ fn pills_width(refs: &[GitRef], max_chars: usize) -> f32 {
     let mut width: f32 = shown
         .iter()
         .map(|r| {
-            short_ref_name(&r.name, max_chars).chars().count() as f32 * PILL_CHAR_WIDTH
+            short_ref_name(&r.name, max_chars).chars().count() as f32 * pill_char_width()
                 + PILL_CHROME
                 + CELL_GAP
         })
         .sum();
     if hidden > 0 {
-        width += format!("+{hidden}").len() as f32 * PILL_CHAR_WIDTH + PILL_CHROME + CELL_GAP;
+        width += format!("+{hidden}").len() as f32 * pill_char_width() + PILL_CHROME + CELL_GAP;
     }
     width
 }
@@ -233,7 +238,7 @@ fn pills_width(refs: &[GitRef], max_chars: usize) -> f32 {
 pub fn subject_budget(panel_width: f32, lanes: usize, refs: &[GitRef]) -> usize {
     let pills = pills_width(refs, pill_char_budget(panel_width, lanes, refs));
     let room = panel_width - PANEL_CHROME - graph_width(lanes) - CELL_GAP - pills;
-    (room.max(0.0) / SUBJECT_CHAR_WIDTH) as usize
+    (room.max(0.0) / subject_char_width()) as usize
 }
 
 /// the colour of the pill for a ref
@@ -250,8 +255,8 @@ pub fn ref_color(git_ref: &GitRef) -> Color {
 /// a rounded label in `color`
 pub fn pill<'a>(label: String, color: Color) -> Element<'a, Message> {
     container(
-        text(label)
-            .size(TEXT_XS)
+        ui_text(label)
+            .size(text_xs())
             .color(Color::from_rgb(0.08, 0.09, 0.12))
             // a wrapped pill grows taller than its row and spills onto the next
             .wrapping(iced::widget::text::Wrapping::None),
@@ -310,8 +315,8 @@ pub fn view_commit_row<'a>(
 
     let budget = subject_budget(panel_width, lanes, &commit.refs);
     let line = line.push(
-        text(truncate_subject(&commit.subject, budget))
-            .size(TEXT_SM)
+        ui_text(truncate_subject(&commit.subject, budget))
+            .size(text_sm())
             .color(color)
             .wrapping(iced::widget::text::Wrapping::None),
     );

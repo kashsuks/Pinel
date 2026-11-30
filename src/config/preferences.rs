@@ -12,6 +12,20 @@ pub struct EditorPreferences {
     pub ui_scale: f32,
     /// Source text size in logical pixels (12–24).
     pub editor_font_size: f32,
+    /// Installed UI font family, or a generic family such as `sans-serif`.
+    pub ui_font_family: String,
+    /// Installed code and terminal font family, or `monospace`.
+    pub code_font_family: String,
+    /// UI text scale independent of application zoom.
+    pub ui_text_scale: f32,
+    /// Code line height as a multiple of font size.
+    pub code_line_height: f32,
+    /// Multiplier for the shared spacing scale.
+    pub spacing_scale: f32,
+    /// Multiplier for the shared corner radius scale; zero gives square corners.
+    pub radius_scale: f32,
+    /// `default` language icons or `minimal` generic file/folder icons.
+    pub icon_theme: String,
     /// Embedded terminal text size in logical pixels (12–24).
     pub terminal_font_size: f32,
     /// Use Medium rather than Regular for source and terminal text.
@@ -57,6 +71,13 @@ impl Default for EditorPreferences {
             first_launch: true,
             ui_scale: 1.0,
             editor_font_size: crate::theme::CODE_FONT_SIZE,
+            ui_font_family: "SF Pro".into(),
+            code_font_family: "Fira Code".into(),
+            ui_text_scale: 1.0,
+            code_line_height: crate::theme::CODE_LINE_HEIGHT / crate::theme::CODE_FONT_SIZE,
+            spacing_scale: 1.0,
+            radius_scale: 1.0,
+            icon_theme: "default".into(),
             terminal_font_size: crate::theme::CODE_FONT_SIZE,
             medium_code_font: true,
             sidebar_width: crate::theme::SIDEBAR_DEFAULT_WIDTH,
@@ -90,6 +111,7 @@ impl EditorPreferences {
     /// Font shared by the editor, previews, and embedded terminal.
     pub fn code_font(&self) -> iced::Font {
         iced::Font {
+            family: crate::theme::font_family(&self.code_font_family),
             weight: if self.medium_code_font {
                 iced::font::Weight::Medium
             } else {
@@ -162,6 +184,49 @@ pub enum OptionValue {
 
 /// Every option `pinel.opt` exposes.
 pub const OPTIONS: &[OptionSpec] = &[
+    OptionSpec {
+        name: "ui_font_family",
+        kind: OptionKind::Text,
+        description: "UI font family (installed font name or generic family)",
+    },
+    OptionSpec {
+        name: "code_font_family",
+        kind: OptionKind::Text,
+        description: "Code and terminal font family",
+    },
+    OptionSpec {
+        name: "ui_text_scale",
+        kind: OptionKind::Number { min: 0.8, max: 1.5 },
+        description: "UI text scale",
+    },
+    OptionSpec {
+        name: "code_line_height",
+        kind: OptionKind::Number { min: 1.0, max: 2.5 },
+        description: "Code line height as a font-size multiple",
+    },
+    OptionSpec {
+        name: "spacing_scale",
+        kind: OptionKind::Number { min: 0.5, max: 2.0 },
+        description: "UI spacing scale",
+    },
+    OptionSpec {
+        name: "radius_scale",
+        kind: OptionKind::Number { min: 0.0, max: 2.0 },
+        description: "Corner radius scale (zero gives square corners)",
+    },
+    OptionSpec {
+        name: "sidebar_width",
+        kind: OptionKind::Number {
+            min: 220.0,
+            max: 500.0,
+        },
+        description: "Explorer and Git sidebar width in px",
+    },
+    OptionSpec {
+        name: "icon_theme",
+        kind: OptionKind::Text,
+        description: "File icon set: default or minimal",
+    },
     OptionSpec {
         name: "font_size",
         kind: OptionKind::Number {
@@ -283,6 +348,23 @@ impl OptionSpec {
     /// Checks `value` has this option's type and range.
     pub fn check(&self, value: &OptionValue) -> Result<(), String> {
         let name = self.name;
+        if let OptionValue::Text(text) = value {
+            match name {
+                "ui_font_family" | "code_font_family"
+                    if text.trim().is_empty()
+                        || text.len() > 128
+                        || text
+                            .chars()
+                            .any(|c| c.is_control() || matches!(c, '\'' | '"' | '\\')) =>
+                {
+                    return Err(format!("{name} must be a font family of 1–128 characters without quotes or control characters"));
+                },
+                "icon_theme" if !["default", "minimal"].contains(&text.as_str()) => {
+                    return Err("icon_theme must be default or minimal".into());
+                },
+                _ => {},
+            }
+        }
         match (self.kind, value) {
             (OptionKind::Bool, OptionValue::Bool(_)) | (OptionKind::Text, OptionValue::Text(_)) => {
                 Ok(())
@@ -359,6 +441,14 @@ impl EditorPreferences {
     pub fn get_option(&self, name: &str) -> Option<OptionValue> {
         use OptionValue::{Bool, Number, Text};
         Some(match name {
+            "ui_font_family" => Text(self.ui_font_family.clone()),
+            "code_font_family" => Text(self.code_font_family.clone()),
+            "ui_text_scale" => Number(f64::from(self.ui_text_scale)),
+            "code_line_height" => Number(f64::from(self.code_line_height)),
+            "spacing_scale" => Number(f64::from(self.spacing_scale)),
+            "radius_scale" => Number(f64::from(self.radius_scale)),
+            "sidebar_width" => Number(f64::from(self.sidebar_width)),
+            "icon_theme" => Text(self.icon_theme.clone()),
             "font_size" => Number(f64::from(self.editor_font_size)),
             "terminal_font_size" => Number(f64::from(self.terminal_font_size)),
             "medium_code_font" => Bool(self.medium_code_font),
@@ -411,6 +501,11 @@ impl EditorPreferences {
                 _ => return Err(format!("{name} isn't a true/false option")),
             },
             OptionValue::Number(n) => match name {
+                "ui_text_scale" => self.ui_text_scale = n as f32,
+                "code_line_height" => self.code_line_height = n as f32,
+                "spacing_scale" => self.spacing_scale = n as f32,
+                "radius_scale" => self.radius_scale = n as f32,
+                "sidebar_width" => self.sidebar_width = n as f32,
                 "font_size" => self.editor_font_size = n as f32,
                 "terminal_font_size" => self.terminal_font_size = n as f32,
                 "ui_scale" => self.ui_scale = n as f32,
@@ -420,6 +515,9 @@ impl EditorPreferences {
                 _ => return Err(format!("{name} isn't a number option")),
             },
             OptionValue::Text(t) => match name {
+                "ui_font_family" => self.ui_font_family = t,
+                "code_font_family" => self.code_font_family = t,
+                "icon_theme" => self.icon_theme = t,
                 "theme" => self.theme_name = t,
                 "light_theme" => self.light_theme_name = t,
                 "dark_theme" => self.dark_theme_name = t,
@@ -478,6 +576,41 @@ fn parse_preferences(content: &str) -> EditorPreferences {
             let key = key.trim();
             let value = value.trim().trim_end_matches(',').trim_matches('"').trim_matches('\'');
             match key {
+                "ui_font_family" => {
+                    let _ =
+                        prefs.set_option("ui_font_family", OptionValue::Text(value.to_string()));
+                },
+                "code_font_family" => {
+                    let _ =
+                        prefs.set_option("code_font_family", OptionValue::Text(value.to_string()));
+                },
+                "ui_text_scale" => {
+                    let _ = prefs.set_option(
+                        "ui_text_scale",
+                        OptionValue::Number(value.parse::<f64>().unwrap_or(f64::NAN)),
+                    );
+                },
+                "code_line_height" => {
+                    let _ = prefs.set_option(
+                        "code_line_height",
+                        OptionValue::Number(value.parse::<f64>().unwrap_or(f64::NAN)),
+                    );
+                },
+                "spacing_scale" => {
+                    let _ = prefs.set_option(
+                        "spacing_scale",
+                        OptionValue::Number(value.parse::<f64>().unwrap_or(f64::NAN)),
+                    );
+                },
+                "radius_scale" => {
+                    let _ = prefs.set_option(
+                        "radius_scale",
+                        OptionValue::Number(value.parse::<f64>().unwrap_or(f64::NAN)),
+                    );
+                },
+                "icon_theme" => {
+                    let _ = prefs.set_option("icon_theme", OptionValue::Text(value.to_string()));
+                },
                 "ui_scale" => parse_dimension(value, &mut prefs.ui_scale, 0.8, 1.5),
                 "editor_font_size" => {
                     parse_dimension(value, &mut prefs.editor_font_size, 12.0, 24.0)
@@ -622,6 +755,13 @@ return {{
     ui_scale = {},
     editor_font_size = {},
     terminal_font_size = {},
+    ui_font_family = "{}",
+    code_font_family = "{}",
+    ui_text_scale = {},
+    code_line_height = {},
+    spacing_scale = {},
+    radius_scale = {},
+    icon_theme = "{}",
     medium_code_font = {},
     sidebar_width = {},
     chat_width = {},
@@ -655,6 +795,13 @@ return {{
         prefs.ui_scale,
         prefs.editor_font_size,
         prefs.terminal_font_size,
+        prefs.ui_font_family,
+        prefs.code_font_family,
+        prefs.ui_text_scale,
+        prefs.code_line_height,
+        prefs.spacing_scale,
+        prefs.radius_scale,
+        prefs.icon_theme,
         prefs.medium_code_font,
         prefs.sidebar_width,
         prefs.chat_width,
@@ -685,6 +832,80 @@ return {{
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn test_appearance_preferences_persist_and_script_overrides_do_not_leak(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut prefs = EditorPreferences::default();
+        for (name, value) in [
+            ("ui_font_family", OptionValue::Text("serif".into())),
+            (
+                "code_font_family",
+                OptionValue::Text("JetBrains Mono".into()),
+            ),
+            ("icon_theme", OptionValue::Text("minimal".into())),
+            ("code_line_height", OptionValue::Number(2.0)),
+            ("ui_text_scale", OptionValue::Number(1.25)),
+            ("spacing_scale", OptionValue::Number(0.75)),
+            ("radius_scale", OptionValue::Number(0.0)),
+            ("sidebar_width", OptionValue::Number(360.0)),
+        ] {
+            prefs.set_option(name, value)?;
+        }
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("preferences.lua");
+        save_preferences_to_path(&prefs, &path)?;
+        let loaded = parse_preferences(&fs::read_to_string(path)?);
+        for name in [
+            "ui_font_family",
+            "code_font_family",
+            "icon_theme",
+            "code_line_height",
+            "ui_text_scale",
+            "spacing_scale",
+            "radius_scale",
+            "sidebar_width",
+        ] {
+            assert_eq!(loaded.get_option(name), prefs.get_option(name), "{name}");
+        }
+        let file_value = prefs.get_option("code_line_height").ok_or("missing option")?;
+        prefs.set_option("code_line_height", OptionValue::Number(1.0))?;
+        let saved = preferences_to_save(
+            &prefs,
+            &[ScriptOverride {
+                name: "code_line_height".into(),
+                file_value: file_value.clone(),
+                script_value: OptionValue::Number(1.0),
+            }],
+        );
+        assert_eq!(saved.get_option("code_line_height"), Some(file_value));
+        assert_eq!(prefs.code_line_height, 1.0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_appearance_preferences_reject_invalid_values() {
+        let mut prefs = EditorPreferences::default();
+        for (name, value) in [
+            ("ui_font_family", OptionValue::Text("".into())),
+            ("code_font_family", OptionValue::Text("bad\nfont".into())),
+            ("code_font_family", OptionValue::Text("bad\"font".into())),
+            ("icon_theme", OptionValue::Text("unknown".into())),
+            ("code_line_height", OptionValue::Number(f64::NAN)),
+            ("spacing_scale", OptionValue::Number(0.0)),
+            ("radius_scale", OptionValue::Number(-1.0)),
+            ("ui_text_scale", OptionValue::Number(10.0)),
+        ] {
+            assert!(prefs.set_option(name, value).is_err(), "{name}");
+        }
+        let parsed = parse_preferences(
+            "ui_text_scale = NaN\nspacing_scale = 0\nradius_scale = -1\nicon_theme = \"unknown\"",
+        );
+        assert_eq!(parsed.ui_text_scale, 1.0);
+        assert_eq!(parsed.spacing_scale, 1.0);
+        assert_eq!(parsed.radius_scale, 1.0);
+        assert_eq!(parsed.icon_theme, "default");
+    }
 
     #[test]
     fn test_parse_preferences_typography_legacy_and_invalid_values() {
@@ -1030,7 +1251,14 @@ mod tests {
                 OptionKind::Number { max, .. } | OptionKind::Integer { max, .. } => {
                     OptionValue::Number(max)
                 },
-                OptionKind::Text => OptionValue::Text("Nord".to_string()),
+                OptionKind::Text => OptionValue::Text(
+                    if spec.name == "icon_theme" {
+                        "minimal"
+                    } else {
+                        "Nord"
+                    }
+                    .to_string(),
+                ),
             };
             prefs.set_option(spec.name, value.clone())?;
             assert_eq!(prefs.get_option(spec.name), Some(value), "{}", spec.name);

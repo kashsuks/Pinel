@@ -13,7 +13,7 @@ repository = "https://github.com/kashsuks/Pinel"
 readme = "README.md"
 keywords = ["editor", "terminal", "iced"]
 categories = ["development-tools"]
-include = ["src/**/*", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**/*", "DOCS/*.md", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = []
@@ -34,14 +34,17 @@ ratatui = "0.28"
 crossterm = "0.28"
 tempfile = "3.15"
 
+
 iced = { version = "0.14.0", features = ["svg", "image", "advanced", "markdown", "tokio", "canvas"] }
 iced_term = "0.7.0"
-syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-onig"] }
+syntect = { version = "5", default-features = false, features = ["default-syntaxes", "regex-onig", "plist-load"] }
 rfd = "0.15"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Correct prerelease ordering; already present transitively in Cargo.lock.
 semver = "=1.0.28"
+# Parses plugin.toml manifests; already present transitively in Cargo.lock.
+toml = "=0.8.23"
 once_cell = "1.19"
 ignore = "0.4"
 fuzzy-matcher = "0.3"

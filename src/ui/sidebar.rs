@@ -1,10 +1,8 @@
+use crate::theme::ui_text;
 use std::{path::Path, time::Duration};
 
 use iced::{
-    widget::{
-        button, column, container, image, mouse_area, row, scrollable, text, text_input, tooltip,
-        Space,
-    },
+    widget::{button, column, container, image, mouse_area, row, scrollable, tooltip, Space},
     Element, Length,
 };
 
@@ -170,15 +168,15 @@ pub fn view_git_panel<'a>(
         items.push(
             container(
                 column![
-                    text("No changes").size(TEXT_MD).color(theme().text_muted),
-                    text("Working tree is clean").size(TEXT_XS).color(theme().text_muted),
+                    ui_text("No changes").size(text_md()).color(theme().text_muted),
+                    ui_text("Working tree is clean").size(text_xs()).color(theme().text_muted),
                 ]
-                .spacing(SPACE_1)
+                .spacing(space_1())
                 .align_x(iced::Alignment::Center),
             )
             .width(Length::Fill)
             .center_x(Length::Fill)
-            .padding(SPACE_4)
+            .padding(space_4())
             .into(),
         );
     }
@@ -240,7 +238,7 @@ pub fn view_git_panel<'a>(
         top: 14.0,
         right: 2.0,
         bottom: 2.0,
-        left: SPACE_1,
+        left: space_1(),
     })
     .style(sidebar_container_style)
     .into()
@@ -253,22 +251,22 @@ fn change_row<'a>(
 ) -> Option<Element<'a, Message>> {
     let kind = kind?;
     let mut line = row![
-        text(kind.letter())
-            .size(TEXT_XS)
+        ui_text(kind.letter())
+            .size(text_xs())
             .color(change_color(kind))
             .width(Length::Fixed(16.0)),
-        text(change.display_name())
-            .size(TEXT_MD)
+        ui_text(change.display_name())
+            .size(text_md())
             .wrapping(iced::widget::text::Wrapping::None),
     ]
-    .spacing(SPACE_1)
+    .spacing(space_1())
     .align_y(iced::Alignment::Center);
 
     let dir = change.parent_dir();
     if !dir.is_empty() {
         line = line.push(
-            text(dir)
-                .size(TEXT_XS)
+            ui_text(dir)
+                .size(text_xs())
                 .color(theme().text_muted)
                 .wrapping(iced::widget::text::Wrapping::None),
         );
@@ -278,9 +276,9 @@ fn change_row<'a>(
         container(line)
             .padding(iced::Padding {
                 top: 0.0,
-                right: SPACE_1,
+                right: space_1(),
                 bottom: 0.0,
-                left: SPACE_2,
+                left: space_2(),
             })
             .width(Length::Fill)
             .height(Length::Fixed(ROW_HEIGHT))
@@ -293,17 +291,17 @@ fn change_row<'a>(
 /// The row that expands the capped changed-file list.
 fn show_more_row<'a>(hidden: usize) -> Element<'a, Message> {
     button(
-        text(format!("Show {hidden} more\u{2026}"))
-            .size(TEXT_SM)
+        ui_text(format!("Show {hidden} more\u{2026}"))
+            .size(text_sm())
             .color(theme().text_muted),
     )
     .on_press(Message::GitShowAllChanges)
     .style(tree_button_style)
     .padding(iced::Padding {
         top: 0.0,
-        right: SPACE_1,
+        right: space_1(),
         bottom: 0.0,
-        left: SPACE_2,
+        left: space_2(),
     })
     .width(Length::Fill)
     .height(Length::Fixed(ROW_HEIGHT))
@@ -311,12 +309,12 @@ fn show_more_row<'a>(hidden: usize) -> Element<'a, Message> {
 }
 
 fn section_header<'a>(label: String) -> Element<'a, Message> {
-    container(text(label).size(TEXT_XS).color(theme().text_muted))
+    container(ui_text(label).size(text_xs()).color(theme().text_muted))
         .padding(iced::Padding {
             top: 0.0,
-            right: SPACE_1,
+            right: space_1(),
             bottom: 0.0,
-            left: SPACE_1,
+            left: space_1(),
         })
         .width(Length::Fill)
         .height(Length::Fixed(ROW_HEIGHT))
@@ -372,7 +370,7 @@ pub fn view_sidebar<'a>(
             ))
             .height(Length::Fill),
         ]
-        .spacing(SPACE_1)
+        .spacing(space_1())
         .into(),
         None => scrollable(view_empty_sidebar()).height(Length::Fill).into(),
     };
@@ -381,10 +379,10 @@ pub fn view_sidebar<'a>(
         .width(Length::Fixed(width))
         .height(Length::Fill)
         .padding(iced::Padding {
-            top: SPACE_2,
-            right: SPACE_1,
+            top: space_2(),
+            right: space_1(),
             bottom: 2.0,
-            left: SPACE_1,
+            left: space_1(),
         })
         .style(sidebar_container_style);
 
@@ -414,8 +412,8 @@ pub fn view_sidebar<'a>(
 /// uppercase and muted, with actions for the project root on the right.
 fn view_tree_header<'a>(tree: &'a FileTree) -> Element<'a, Message> {
     let title = container(
-        text(project_label(&tree.root))
-            .size(TEXT_XS)
+        ui_text(project_label(&tree.root))
+            .size(text_xs())
             .color(theme().text_muted)
             .font(iced::Font {
                 weight: iced::font::Weight::Semibold,
@@ -453,9 +451,9 @@ fn view_tree_header<'a>(tree: &'a FileTree) -> Element<'a, Message> {
     .align_y(iced::alignment::Vertical::Center)
     .padding(iced::Padding {
         top: 0.0,
-        right: SPACE_1,
+        right: space_1(),
         bottom: 0.0,
-        left: SPACE_2,
+        left: space_2(),
     })
     .into()
 }
@@ -472,7 +470,7 @@ fn tree_header_action<'a>(icon: Codicon, label: &'a str, message: Message) -> El
 
     tooltip(
         button,
-        container(text(label).size(TEXT_SM).color(theme().text_primary)),
+        container(ui_text(label).size(text_sm()).color(theme().text_primary)),
         tooltip::Position::Bottom,
     )
     .delay(Duration::from_millis(600))
@@ -481,11 +479,11 @@ fn tree_header_action<'a>(icon: Codicon, label: &'a str, message: Message) -> El
         border: iced::Border {
             width: 1.0,
             color: theme().border_subtle,
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
         },
         ..Default::default()
     })
-    .padding(SPACE_1)
+    .padding(space_1())
     .into()
 }
 
@@ -541,7 +539,7 @@ fn tree_row<'a>(
             row![
                 Space::new().width(Length::Fixed(indent_width)),
                 icon_widget(icon),
-                text(name).size(TEXT_MD).wrapping(iced::widget::text::Wrapping::None),
+                ui_text(name).size(text_md()).wrapping(iced::widget::text::Wrapping::None),
             ]
             .spacing(TREE_ROW_SPACING)
             .align_y(iced::Alignment::Center),
@@ -553,9 +551,9 @@ fn tree_row<'a>(
     .on_press(on_press)
     .padding(iced::Padding {
         top: 0.0,
-        right: SPACE_2,
+        right: space_2(),
         bottom: 0.0,
-        left: SPACE_2,
+        left: space_2(),
     })
     .height(Length::Fixed(TREE_ROW_HEIGHT))
     .width(Length::Fill)
@@ -571,10 +569,10 @@ fn view_empty_sidebar<'a>() -> Element<'a, Message> {
 
     container(
         column![
-            text("No folder open").size(TEXT_MD).color(theme().text_muted),
-            text(shortcut_hint).size(TEXT_XS).color(theme().text_muted),
+            ui_text("No folder open").size(text_md()).color(theme().text_muted),
+            ui_text(shortcut_hint).size(text_xs()).color(theme().text_muted),
         ]
-        .spacing(SPACE_1)
+        .spacing(space_1())
         .align_x(iced::Alignment::Center),
     )
     .width(Length::Fill)
@@ -673,23 +671,23 @@ fn render_rename_row<'a>(
     rename_input: &'a str,
     rename_input_id: iced::widget::Id,
 ) -> Element<'a, Message> {
-    let input = text_input("", rename_input)
+    let input = ui_text_input("", rename_input)
         .id(rename_input_id)
         .on_input(Message::FileTreeRenameInputChanged)
         .on_submit(Message::FileTreeRenameSubmit)
-        .size(TEXT_MD)
+        .size(text_md())
         .padding(iced::Padding {
             top: 2.0,
-            right: SPACE_1,
+            right: space_1(),
             bottom: 2.0,
-            left: SPACE_1,
+            left: space_1(),
         })
         .style(rename_input_style)
         .width(Length::Fill);
 
     container(
         row![
-            container(text("")).width(Length::Fixed(indent_width)),
+            container(ui_text("")).width(Length::Fixed(indent_width)),
             icon_widget(icon),
             input,
         ]
@@ -698,9 +696,9 @@ fn render_rename_row<'a>(
     )
     .padding(iced::Padding {
         top: 0.0,
-        right: SPACE_2,
+        right: space_2(),
         bottom: 0.0,
-        left: SPACE_2,
+        left: space_2(),
     })
     .height(Length::Fixed(TREE_ROW_HEIGHT))
     .align_y(iced::alignment::Vertical::Center)

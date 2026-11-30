@@ -311,7 +311,7 @@ impl App {
     pub(super) fn open_path_task(path: PathBuf) -> iced::Task<Message> {
         iced::Task::perform(
             async move {
-                // media tabs never use the text, so skip reading them
+                // media tabs never use the so skip reading them
                 let content = if Self::is_media_path(&path) {
                     Ok(String::new())
                 } else {
@@ -571,6 +571,7 @@ impl App {
         } else {
             task
         };
+        let task = iced::Task::batch([task, self.raise_script_events()]);
         self.sync_activity_state(task)
     }
 
@@ -655,7 +656,7 @@ impl App {
         }
     }
 
-    fn update_message(&mut self, message: Message) -> iced::Task<Message> {
+    pub(super) fn update_message(&mut self, message: Message) -> iced::Task<Message> {
         match message {
             Message::ModifierStateChanged(modifiers) => {
                 self.modifier_state = modifiers;
@@ -1867,6 +1868,10 @@ impl App {
                     Err(e) => eprintln!("Failed to save {}: {}", path.display(), e),
                     Ok(()) => {
                         mark_tab_saved(&mut self.tabs, &path, &saved_content);
+                        self.queue_event(
+                            "buffer_save",
+                            crate::scripting::EventPayload::buffer(&path),
+                        );
                     },
                 }
                 iced::Task::none()
@@ -2903,6 +2908,9 @@ impl App {
                     if section == "providers" {
                         self.refresh_providers_key_input();
                     }
+                    if section == "plugins" {
+                        self.refresh_plugin_listing();
+                    }
                     self.settings_section = section;
                     self.theme_dropdown_open = false;
                 }
@@ -2914,6 +2922,13 @@ impl App {
                 self.theme_dropdown_open = false;
                 self.refresh_providers_key_input();
                 self.vim_refresh_cursor_style();
+                iced::Task::none()
+            },
+            Message::SettingsAppearanceChanged(name, value) => {
+                match self.editor_preferences.set_option(name, value) {
+                    Ok(()) => self.apply_option_change(name),
+                    Err(error) => self.notification = Some(Notification::error(error)),
+                }
                 iced::Task::none()
             },
             Message::SettingsUiScaleChanged(value) => {
@@ -3432,6 +3447,8 @@ impl App {
                 iced::Task::none()
             },
             Message::RunKeymapBinding(index) => self.run_keymap_binding(index),
+            Message::StatusItemClicked(host, id) => self.click_status_item(host, id),
+            Message::SettingsTogglePlugin(id) => self.toggle_plugin(&id),
             Message::ThemeFilesTick => {
                 self.reload_theme_if_changed();
                 iced::Task::none()
@@ -3808,6 +3825,7 @@ impl App {
             },
             Message::StartupReady => {
                 self.startup_ready = true;
+                self.queue_event("startup_done", crate::scripting::EventPayload::None);
                 self.start_release_notes(false)
             },
             Message::ShowReleaseNotes => self.start_release_notes(true),

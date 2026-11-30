@@ -11,23 +11,26 @@ impl App {
             parsing::{ParseState, ScopeStack, SyntaxSet},
         };
 
-        let input = text_input("Search files...", &self.fuzzy_finder.input)
+        let input = ui_text_input("Search files...", &self.fuzzy_finder.input)
             .id(self.fuzzy_finder.input_id.clone())
             .on_input(Message::FuzzyFinderQueryChanged)
-            .size(TEXT_LG)
+            .size(text_lg())
             .padding(iced::Padding {
-                top: SPACE_4,
+                top: space_4(),
                 right: 18.0,
-                bottom: SPACE_4,
+                bottom: space_4(),
                 left: 18.0,
             })
             .style(search_input_style)
             .width(Length::Fill);
 
-        let folder_label: Element<'_, Message> = if let Some(folder) =
-            &self.fuzzy_finder.current_folder
-        {
-            container(text(format!("{}", folder.display())).size(TEXT_XS).color(theme().text_muted))
+        let folder_label: Element<'_, Message> =
+            if let Some(folder) = &self.fuzzy_finder.current_folder {
+                container(
+                    ui_text(format!("{}", folder.display()))
+                        .size(text_xs())
+                        .color(theme().text_muted),
+                )
                 .padding(iced::Padding {
                     top: 0.0,
                     right: 18.0,
@@ -35,15 +38,15 @@ impl App {
                     left: 18.0,
                 })
                 .into()
-        } else {
-            container(text("")).into()
-        };
+            } else {
+                container(ui_text("")).into()
+            };
 
         let mut items: Vec<Element<'_, Message>> = Vec::new();
 
         if self.fuzzy_finder.filtered_files.is_empty() {
             items.push(
-                container(text("No files found").size(TEXT_MD).color(theme().text_muted))
+                container(ui_text("No files found").size(text_md()).color(theme().text_muted))
                     .padding(20)
                     .width(Length::Fill)
                     .center_x(Length::Fill)
@@ -67,13 +70,13 @@ impl App {
                     button(
                         row![
                             icon,
-                            text(&file.display_name).size(TEXT_MD).color(if is_selected {
+                            ui_text(&file.display_name).size(text_md()).color(if is_selected {
                                 theme().text_primary
                             } else {
                                 theme().text_muted
                             }),
                         ]
-                        .spacing(SPACE_2)
+                        .spacing(space_2())
                         .align_y(iced::Alignment::Center),
                     )
                     .style(file_finder_item_style(is_selected))
@@ -91,10 +94,10 @@ impl App {
         }
 
         let file_list = scrollable(column(items).spacing(2).padding(iced::Padding {
-            top: SPACE_1,
-            right: SPACE_1,
-            bottom: SPACE_1,
-            left: SPACE_1,
+            top: space_1(),
+            right: space_1(),
+            bottom: space_1(),
+            left: space_1(),
         }))
         .height(Length::Fill);
 
@@ -143,7 +146,7 @@ impl App {
                 .collect();
 
                 let line_num: Element<'_, Message> = container(
-                    text(format!("{}", line_idx + 1)).size(TEXT_XS).color(theme().text_dim),
+                    ui_text(format!("{}", line_idx + 1)).size(text_xs()).color(theme().text_dim),
                 )
                 .width(Length::Fixed(36.0))
                 .align_right(Length::Fixed(36.0))
@@ -169,19 +172,19 @@ impl App {
                 }
 
                 line_elements
-                    .push(row![line_num, iced::widget::rich_text(spans)].spacing(SPACE_2).into());
+                    .push(row![line_num, iced::widget::rich_text(spans)].spacing(space_2()).into());
             }
 
             let preview_header = container(
-                text(preview_path.file_name().unwrap_or_default().to_string_lossy().to_string())
-                    .size(TEXT_XS)
+                ui_text(preview_path.file_name().unwrap_or_default().to_string_lossy().to_string())
+                    .size(text_xs())
                     .color(theme().text_muted),
             )
             .padding(iced::Padding {
-                top: SPACE_2,
-                right: SPACE_3,
+                top: space_2(),
+                right: space_3(),
                 bottom: 6.0,
-                left: SPACE_3,
+                left: space_3(),
             });
 
             let preview_sep = container(Space::new())
@@ -194,10 +197,10 @@ impl App {
 
             let preview_content =
                 scrollable(column(line_elements).spacing(0).padding(iced::Padding {
-                    top: SPACE_1,
-                    right: SPACE_2,
-                    bottom: SPACE_2,
-                    left: SPACE_2,
+                    top: space_1(),
+                    right: space_2(),
+                    bottom: space_2(),
+                    left: space_2(),
                 }))
                 .height(Length::Fill);
 
@@ -206,7 +209,7 @@ impl App {
                 .height(Length::Fill)
                 .into()
         } else {
-            container(text("No preview available").size(TEXT_MD).color(theme().text_muted))
+            container(ui_text("No preview available").size(text_md()).color(theme().text_muted))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .center_x(Length::Fill)
@@ -249,14 +252,14 @@ impl App {
     pub(super) fn view_file_finder_overlay(&self) -> Element<'_, Message> {
         use iced::widget::{center, opaque, stack, Space};
 
-        let input = text_input("Go to file...", &self.file_finder_query)
+        let input = ui_text_input("Go to file...", &self.file_finder_query)
             .id(self.file_finder_input_id.clone())
             .on_input(Message::FileFinderQueryChanged)
-            .size(TEXT_LG)
+            .size(text_lg())
             .padding(iced::Padding {
-                top: SPACE_4,
+                top: space_4(),
                 right: 18.0,
-                bottom: SPACE_4,
+                bottom: space_4(),
                 left: 18.0,
             })
             .style(search_input_style)
@@ -267,11 +270,11 @@ impl App {
         if self.file_finder_query.is_empty() {
             if !self.recent_files.is_empty() {
                 items.push(
-                    container(text("Recent Files").size(TEXT_XS).color(theme().text_muted))
+                    container(ui_text("Recent Files").size(text_xs()).color(theme().text_muted))
                         .padding(iced::Padding {
-                            top: SPACE_2,
-                            right: SPACE_2,
-                            bottom: SPACE_1,
+                            top: space_2(),
+                            right: space_2(),
+                            bottom: space_1(),
                             left: 14.0,
                         })
                         .into(),
@@ -293,12 +296,12 @@ impl App {
                 items.push(
                     button(
                         row![
-                            text(display).size(TEXT_MD).color(if is_selected {
+                            ui_text(display).size(text_md()).color(if is_selected {
                                 theme().text_primary
                             } else {
                                 theme().text_muted
                             }),
-                            text(parent).size(TEXT_XS).color(theme().text_muted),
+                            ui_text(parent).size(text_xs()).color(theme().text_muted),
                         ]
                         .spacing(10)
                         .align_y(iced::Alignment::Center),
@@ -320,7 +323,7 @@ impl App {
                 let is_selected = idx == self.file_finder_selected;
                 let path = abs_path.clone();
                 items.push(
-                    button(text(display).size(TEXT_MD).color(if is_selected {
+                    button(ui_text(display).size(text_md()).color(if is_selected {
                         theme().text_primary
                     } else {
                         theme().text_muted

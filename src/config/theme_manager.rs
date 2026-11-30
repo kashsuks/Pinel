@@ -130,6 +130,12 @@ pub fn read_theme_source(
     (source, warnings)
 }
 
+/// Whether a path names a supported theme file.
+fn is_theme_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "lua" || ext.eq_ignore_ascii_case("tmTheme"))
+}
+
 /// Every theme Pinel knows about, by name.
 #[derive(Debug, Clone, Default)]
 pub struct ThemeLibrary {
@@ -154,7 +160,7 @@ impl ThemeLibrary {
         library
     }
 
-    /// The built-in themes plus every `*.lua` file in `themes_dir`.
+    /// The built-in themes plus every `*.lua` or `*.tmTheme` file in `themes_dir`.
     ///
     /// A user theme with the same name as one already loaded is skipped with
     /// a warning, so names (and `extends`) stay unambiguous.
@@ -166,7 +172,7 @@ impl ThemeLibrary {
         let mut paths: Vec<PathBuf> = dir
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "lua"))
+            .filter(|path| is_theme_path(path))
             .collect();
         paths.sort();
 
@@ -182,7 +188,12 @@ impl ThemeLibrary {
                     continue;
                 },
             };
-            let (source, warnings) = read_theme_source(&file_name, &stem, &content);
+            let (source, warnings) =
+                if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tmTheme")) {
+                    super::theme_import::read_textmate_source(&file_name, &stem, &content)
+                } else {
+                    read_theme_source(&file_name, &stem, &content)
+                };
             library.warnings.extend(warnings);
             if library.get(&source.name).is_some() || source.name == CUSTOM_THEME_NAME {
                 library.warnings.push(format!(
@@ -353,7 +364,7 @@ pub fn load_named_theme_checked(name: &str) -> Option<LoadedTheme> {
 }
 
 /// Size and modification time of every file a theme can come from:
-/// `theme.lua` and `themes/*.lua`. Comparing two of these tells whether a
+/// `theme.lua` and `themes/*.lua` and `themes/*.tmTheme`. Comparing two of these tells whether a
 /// theme file was added, removed or saved.
 pub type ThemeFilesFingerprint = Vec<(PathBuf, Option<std::time::SystemTime>, u64)>;
 
@@ -371,7 +382,7 @@ fn fingerprint_of(
         let mut user: Vec<PathBuf> = dir
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "lua"))
+            .filter(|path| is_theme_path(path))
             .collect();
         user.sort();
         paths.extend(user);
@@ -708,6 +719,11 @@ mod tests {
 
         fs::write(themes.join("a.lua"), "return { bg2 = \"#000000\" }")?;
         assert_ne!(with_user, fingerprint_of(&theme_lua, &themes));
+        fs::write(themes.join("import.tmTheme"), "theme content")?;
+        let with_import = fingerprint_of(&theme_lua, &themes);
+        assert_eq!(with_import.len(), 3);
+        fs::write(themes.join("import.tmTheme"), "edited import")?;
+        assert_ne!(with_import, fingerprint_of(&theme_lua, &themes));
         Ok(())
     }
 
