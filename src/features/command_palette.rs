@@ -1,5 +1,26 @@
-/// Command Palette - VS Code-style overlay command palette (Cmd+Shift+P)
-/// Ported from pinel's command_palette.rs, adapted for iced.
+//! Command Palette - VS Code-style overlay command palette (Cmd+Shift+P)
+//! Ported from pinel's command_palette.rs, adapted for iced.
+
+/// Every command name `App::execute_palette_command` runs. Keymaps and
+/// scripts can only name these (plus commands scripts register).
+pub const RUNNABLE_COMMANDS: &[&str] = &[
+    "Toggle Sidebar",
+    "Open File",
+    "Open Folder",
+    "Toggle Terminal",
+    "Find and Replace",
+    "Toggle Comment",
+    "New File",
+    "Save File",
+    "Close Tab",
+    "Settings",
+    "Theme",
+    "Save As",
+    "Toggle Fullscreen",
+    "Render Markdown",
+    "Go to Definition",
+    "Reload Config",
+];
 
 #[derive(Clone, Debug)]
 pub struct Command {
@@ -12,6 +33,9 @@ pub struct CommandPalette {
     pub input: String,
     commands: Vec<Command>,
     pub filtered_commands: Vec<Command>,
+    /// Commands registered by `init.lua` with `pinel.commands.register`,
+    /// listed after the built-in ones.
+    user_commands: Vec<Command>,
 }
 
 impl Default for CommandPalette {
@@ -24,6 +48,7 @@ impl Default for CommandPalette {
             input: String::new(),
             commands,
             filtered_commands: filtered,
+            user_commands: Vec::new(),
         }
     }
 }
@@ -77,6 +102,10 @@ impl CommandPalette {
                     .to_string(),
             },
             Command {
+                name: "Reload Config".to_string(),
+                description: "Rerun init.lua and reapply your theme".to_string(),
+            },
+            Command {
                 name: "Go to Definition".to_string(),
                 description: "Jump to where the symbol under the cursor is defined (F12)"
                     .to_string(),
@@ -93,11 +122,23 @@ impl CommandPalette {
         commands
     }
 
+    /// Replaces the commands registered by `init.lua`.
+    pub fn set_user_commands(&mut self, commands: Vec<Command>) {
+        self.user_commands = commands;
+    }
+
+    /// Built-in commands followed by the user's.
+    fn all_commands(&self, include_markdown_render: bool) -> Vec<Command> {
+        let mut commands = Self::commands_for(include_markdown_render);
+        commands.extend(self.user_commands.iter().cloned());
+        commands
+    }
+
     pub fn toggle(&mut self, include_markdown_render: bool) {
         self.open = !self.open; // literally toggles it, ! changes on to off and vice versa
         if self.open {
             self.input.clear();
-            self.commands = Self::commands_for(include_markdown_render);
+            self.commands = self.all_commands(include_markdown_render);
             self.filtered_commands = self.commands.clone();
         }
     }
@@ -109,7 +150,7 @@ impl CommandPalette {
     }
 
     pub fn filter_commands(&mut self, include_markdown_render: bool) {
-        self.commands = Self::commands_for(include_markdown_render);
+        self.commands = self.all_commands(include_markdown_render);
         let input_lower = self.input.to_lowercase();
 
         if input_lower.is_empty() {
@@ -121,6 +162,43 @@ impl CommandPalette {
                 .filter(|cmd| cmd.name.to_lowercase().contains(&input_lower))
                 .cloned()
                 .collect();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_user_commands_are_listed_and_filtered() {
+        let mut palette = CommandPalette::default();
+        palette.set_user_commands(vec![Command {
+            name: "My: Format JSON".to_string(),
+            description: "Pretty-print the file".to_string(),
+        }]);
+        palette.toggle(false);
+        assert_eq!(
+            palette.filtered_commands.last().map(|c| c.name.as_str()),
+            Some("My: Format JSON")
+        );
+        palette.input = "format json".to_string();
+        palette.filter_commands(false);
+        assert_eq!(palette.filtered_commands.len(), 1);
+    }
+
+    #[test]
+    fn test_runnable_commands_cover_palette_entries() {
+        // "Quit" is listed in the palette but not handled yet.
+        for command in CommandPalette::commands_for(true) {
+            if command.name == "Quit" {
+                continue;
+            }
+            assert!(
+                RUNNABLE_COMMANDS.contains(&command.name.as_str()),
+                "{} is in the palette but not in RUNNABLE_COMMANDS",
+                command.name
+            );
         }
     }
 }

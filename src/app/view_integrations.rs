@@ -18,16 +18,16 @@ impl App {
                 ..Default::default()
             });
 
-        let hint_btn = button(text("Go to Preferences →").size(TEXT_MD).color(ACCENT_PURPLE))
+        let hint_btn = button(text("Go to Preferences →").size(TEXT_MD).color(theme().accent))
             .on_press(Message::SettingsNavigate("preferences".to_string()))
             .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.10))),
+                background: Some(Background::Color(theme().accent.scale_alpha(0.10))),
                 border: iced::Border {
-                    color: ACCENT_PURPLE.scale_alpha(0.25),
+                    color: theme().accent.scale_alpha(0.25),
                     width: 1.0,
                     radius: RADIUS_SM.into(),
                 },
-                text_color: ACCENT_PURPLE,
+                text_color: theme().accent,
                 ..Default::default()
             })
             .padding(iced::Padding {
@@ -131,7 +131,7 @@ impl App {
 
         if has_key {
             let copy_label = if self.wakatime_key_copied {
-                text("Copied").size(TEXT_SM).color(ACCENT_GREEN)
+                text("Copied").size(TEXT_SM).color(theme().success)
             } else {
                 text("Copy").size(TEXT_SM)
             };
@@ -201,9 +201,9 @@ impl App {
             button(text("Save WakaTime Settings").size(TEXT_MD).color(theme().text_primary))
                 .on_press(Message::SaveWakaTimeSettings)
                 .style(|_theme, _status| button::Style {
-                    background: Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.2))),
+                    background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
                     border: iced::Border {
-                        color: ACCENT_PURPLE.scale_alpha(0.4),
+                        color: theme().accent.scale_alpha(0.4),
                         width: 1.0,
                         radius: 4.0.into(),
                     },
