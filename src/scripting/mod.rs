@@ -12,6 +12,7 @@ use mlua::{HookTriggers, Lua, LuaOptions, Result as LuaResult, StdLib, Value, Vm
 use crate::config::preferences::OptionValue;
 
 pub mod keymap;
+pub mod stubs;
 
 use keymap::{KeyChord, UserKeymap};
 
@@ -684,6 +685,12 @@ impl ScriptRuntime {
             .set_name(format!("={chunk_name}"))
             .exec()
             .map_err(|e| lua_error_message(&e))
+    }
+
+    /// The value of global `name` as text, for tests.
+    #[cfg(test)]
+    pub fn global_string(&self, name: &str) -> Result<String, String> {
+        self.lua.globals().get::<String>(name).map_err(|e| lua_error_message(&e))
     }
 
     /// Takes the commands queued since the last call.

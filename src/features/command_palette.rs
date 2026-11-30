@@ -21,6 +21,7 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Go to Definition",
     "Reload Config",
     "Manage Plugins",
+    "Generate Config Types",
 ];
 
 #[derive(Clone, Debug)]
@@ -109,6 +110,11 @@ impl CommandPalette {
             Command {
                 name: "Manage Plugins".to_string(),
                 description: "Enable, disable and approve plugins".to_string(),
+            },
+            Command {
+                name: "Generate Config Types".to_string(),
+                description: "Write pinel.d.lua so your editor can autocomplete init.lua"
+                    .to_string(),
             },
             Command {
                 name: "Go to Definition".to_string(),
