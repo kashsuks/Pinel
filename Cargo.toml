@@ -13,7 +13,7 @@ repository = "https://github.com/kashsuks/Pinel"
 readme = "README.md"
 keywords = ["editor", "terminal", "iced"]
 categories = ["development-tools"]
-include = ["src/**/*", "Cargo.toml", "README.md", "LICENSE"]
+include = ["src/**/*", "DOCS/*.md", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = []
@@ -34,12 +34,6 @@ ratatui = "0.28"
 crossterm = "0.28"
 tempfile = "3.15"
 
-tree-sitter-highlight = "0.25"
-tree-sitter = "0.25"
-tree-sitter-rust = "0.24"
-tree-sitter-javascript = "0.23"
-tree-sitter-typescript = "0.23"
-tree-sitter-python = "0.23"
 
 iced = { version = "0.14.0", features = ["svg", "image", "advanced", "markdown", "tokio", "canvas"] }
 iced_term = "0.7.0"

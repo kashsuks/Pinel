@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::theme::ui_text;
 use iced::{
     advanced::widget::{
         operate,
@@ -11,7 +12,7 @@ use iced::{
         button::Status,
         canvas, column, container, image, mouse_area, row, scrollable,
         scrollable::{Direction, Scrollbar, Status as ScrollStatus},
-        stack, text, tooltip, Space,
+        stack, tooltip, Space,
     },
     Alignment, Background, Color, Element, Font, Length, Point, Rectangle, Vector,
 };
@@ -24,7 +25,7 @@ use crate::{
         lsp::diagnostic_counts,
     },
     message::Message,
-    theme::{theme, ICON_SIZE, RADIUS_SM, SPACE_2, SPACE_3, TEXT_MD, TEXT_SM, TEXT_XS},
+    theme::{radius_sm, space_2, space_3, text_md, text_sm, text_xs, theme, ICON_SIZE},
     ui::{
         change_color,
         codicon::{self, Codicon},
@@ -39,7 +40,9 @@ const TAB_CLOSE_SIZE: f32 = 22.0;
 const TAB_TRAILING_ICON_SIZE: f32 = 16.0;
 /// Thickness of the accent line along the top of the active tab.
 const TAB_ACCENT_WIDTH: f32 = 2.0;
-const TAB_TITLE_SIZE: f32 = TEXT_MD;
+fn tab_title_size() -> f32 {
+    text_md()
+}
 const TAB_TOP_RADIUS: f32 = 8.0;
 const TAB_JOIN_RADIUS: f32 = 6.0;
 const TAB_JOIN_INSET: f32 = 2.0;
@@ -57,9 +60,9 @@ impl App {
             .chars()
             .map(|c| {
                 if c.is_ascii() && !matches!(c, 'M' | 'W' | 'm' | 'w' | '@' | '%') {
-                    TAB_TITLE_SIZE * 0.65
+                    tab_title_size() * 0.65
                 } else {
-                    TAB_TITLE_SIZE
+                    tab_title_size()
                 }
             })
             .sum();
@@ -68,7 +71,7 @@ impl App {
             .into_iter()
             .filter(|&count| count > 0)
             .map(|count| {
-                SPACE_2
+                space_2()
                     + if count > 9 {
                         17.0
                     } else {
@@ -77,11 +80,11 @@ impl App {
             })
             .sum::<f32>();
         let git_width = if self.tab_git_change(tab).is_some() {
-            SPACE_2 + 10.0
+            space_2() + 10.0
         } else {
             0.0
         };
-        let chrome_width = TAB_GAP + SPACE_3 * 2.0 + ICON_SIZE + TAB_CLOSE_SIZE + SPACE_2 * 2.0;
+        let chrome_width = TAB_GAP + space_3() * 2.0 + ICON_SIZE + TAB_CLOSE_SIZE + space_2() * 2.0;
         (chrome_width + name_width + problem_width + git_width).clamp(128.0, 320.0)
     }
 
@@ -209,13 +212,13 @@ impl App {
             theme().text_secondary
         };
 
-        let title = text(&tab.name)
-            .size(TAB_TITLE_SIZE)
+        let title = ui_text(&tab.name)
+            .size(tab_title_size())
             .color(title_color)
             .shaping(iced::widget::text::Shaping::Advanced)
             .wrapping(iced::widget::text::Wrapping::None)
             .font(Font {
-                family: iced::font::Family::Name("SF Pro"),
+                family: crate::theme::appearance().ui_font.family,
                 weight: if active {
                     iced::font::Weight::Semibold
                 } else {
@@ -231,8 +234,8 @@ impl App {
         let mut label = column![title];
         if let Some(parent) = self.tab_parent_label(tab) {
             label = label.push(
-                text(parent)
-                    .size(TEXT_XS)
+                ui_text(parent)
+                    .size(text_xs())
                     .color(theme().text_muted)
                     .wrapping(iced::widget::text::Wrapping::None),
             );
@@ -242,16 +245,18 @@ impl App {
             .width(ICON_SIZE)
             .height(ICON_SIZE);
         let mut content = row![icon, container(label).width(Length::Fill).clip(true)]
-            .spacing(SPACE_2)
+            .spacing(space_2())
             .align_y(Alignment::Center);
         if errors > 0 {
-            content = content.push(text(badge_count(errors)).size(TEXT_SM).color(error_color));
+            content = content.push(ui_text(badge_count(errors)).size(text_sm()).color(error_color));
         }
         if warnings > 0 {
-            content = content.push(text(badge_count(warnings)).size(TEXT_SM).color(warning_color));
+            content =
+                content.push(ui_text(badge_count(warnings)).size(text_sm()).color(warning_color));
         }
         if let Some(kind) = git {
-            content = content.push(text(kind.letter()).size(TEXT_SM).color(change_color(kind)));
+            content =
+                content.push(ui_text(kind.letter()).size(text_sm()).color(change_color(kind)));
         }
 
         let close_icon: Element<'_, Message> =
@@ -268,7 +273,7 @@ impl App {
                     .then(|| Background::Color(theme().bg_pressed)),
                 text_color: theme().text_secondary,
                 border: iced::Border {
-                    radius: RADIUS_SM.into(),
+                    radius: radius_sm().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -288,9 +293,9 @@ impl App {
             .align_y(Alignment::Center)
             .padding(iced::Padding {
                 top: bottom_clearance,
-                right: SPACE_3,
+                right: space_3(),
                 bottom: 0.0,
-                left: SPACE_3,
+                left: space_3(),
             })
             .style(move |_| {
                 if joined {
@@ -355,7 +360,7 @@ impl App {
                 .on_enter(Message::TabHoverEnter(index))
                 .on_move(move |_| Message::TabHoverEnter(index))
                 .on_exit(Message::TabHoverExit(index)),
-            container(text(details).size(TEXT_SM).color(theme().text_primary)).max_width(480),
+            container(ui_text(details).size(text_sm()).color(theme().text_primary)).max_width(480),
             tooltip::Position::Bottom,
         )
         .delay(Duration::from_millis(600))
@@ -364,7 +369,7 @@ impl App {
             border: iced::Border {
                 width: 1.0,
                 color: theme().border_subtle,
-                radius: RADIUS_SM.into(),
+                radius: radius_sm().into(),
             },
             ..Default::default()
         })

@@ -425,20 +425,75 @@ pub fn file_icon_key(filename: &str) -> &'static str {
     "file"
 }
 
+/// Resolves a file icon using the active file icon theme.
 pub fn get_file_icon(filename: &str) -> IconAsset {
-    resolve_icon("", file_icon_key(filename))
+    file_icon_for_style(filename, crate::theme::appearance().minimal_icons)
 }
 
+fn file_icon_for_style(filename: &str, minimal: bool) -> IconAsset {
+    resolve_icon(
+        "",
+        if minimal {
+            "file"
+        } else {
+            file_icon_key(filename)
+        },
+    )
+}
+
+/// Resolves an open or closed folder icon using the active file icon theme.
 pub fn get_folder_icon(folder_name: &str, is_open: bool) -> IconAsset {
-    let folder_lower = folder_name.to_lowercase();
+    folder_icon_for_style(
+        folder_name,
+        is_open,
+        crate::theme::appearance().minimal_icons,
+    )
+}
 
+fn folder_icon_for_style(folder_name: &str, is_open: bool, minimal: bool) -> IconAsset {
+    let folder_lower = if minimal {
+        String::new()
+    } else {
+        folder_name.to_lowercase()
+    };
     let icon_base_name = FOLDER_NAME_MAP.get(folder_lower.as_str()).copied().unwrap_or("default");
-
     let name = if is_open {
-        format!("{}-open", icon_base_name)
+        format!("{icon_base_name}-open")
     } else {
         icon_base_name.to_string()
     };
-
     resolve_icon("folders", &name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_file_icon_for_style_minimal_uses_generic_icon() {
+        let generic = resolve_icon("", "file");
+        for filename in ["main.rs", "package.json", "unknown.xyz"] {
+            assert_eq!(file_icon_for_style(filename, true).bytes, generic.bytes);
+        }
+        assert_ne!(file_icon_for_style("main.rs", false).bytes, generic.bytes);
+    }
+
+    #[test]
+    fn test_folder_icon_for_style_minimal_keeps_open_state() {
+        for is_open in [false, true] {
+            let generic = folder_icon_for_style("unknown", is_open, false);
+            assert_eq!(
+                folder_icon_for_style("src", is_open, true).bytes,
+                generic.bytes
+            );
+            assert_ne!(
+                folder_icon_for_style("src", is_open, false).bytes,
+                generic.bytes
+            );
+        }
+        assert_ne!(
+            folder_icon_for_style("src", true, true).bytes,
+            folder_icon_for_style("src", false, true).bytes
+        );
+    }
 }

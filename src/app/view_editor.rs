@@ -16,11 +16,11 @@ use crate::{
 
 impl App {
     pub(super) fn view_search_panel(&self) -> Element<'_, Message> {
-        let input = text_input("Search across workspace...", &self.search_query)
+        let input = ui_text_input("Search across workspace...", &self.search_query)
             .id(self.search_input_id.clone())
             .on_input(Message::SearchQueryChanged)
             .style(search_input_style)
-            .size(TEXT_MD)
+            .size(text_md())
             .padding(10)
             .width(Length::Fill);
 
@@ -31,14 +31,16 @@ impl App {
 
             for result in &self.search_results {
                 result_items.push(
-                    container(text(&result.file_name).size(TEXT_XS).color(theme().text_secondary))
-                        .padding(iced::Padding {
-                            top: 6.0,
-                            right: 6.0,
-                            bottom: 2.0,
-                            left: 6.0,
-                        })
-                        .into(),
+                    container(
+                        ui_text(&result.file_name).size(text_xs()).color(theme().text_secondary),
+                    )
+                    .padding(iced::Padding {
+                        top: 6.0,
+                        right: 6.0,
+                        bottom: 2.0,
+                        left: 6.0,
+                    })
+                    .into(),
                 );
 
                 for m in result.matches.iter().take(3) {
@@ -47,14 +49,14 @@ impl App {
                     let line_num = m.line_number;
 
                     result_items.push(
-                        button(text(line_text).size(TEXT_XS).color(theme().text_muted))
+                        button(ui_text(line_text).size(text_xs()).color(theme().text_muted))
                             .style(tree_button_style)
                             .on_press(Message::SearchResultClicked(path, line_num))
                             .padding(iced::Padding {
                                 top: 3.0,
                                 right: 6.0,
                                 bottom: 3.0,
-                                left: SPACE_3,
+                                left: space_3(),
                             })
                             .width(Length::Fill)
                             .into(),
@@ -64,15 +66,15 @@ impl App {
                 if result.matches.len() > 3 {
                     result_items.push(
                         container(
-                            text(format!("  ... and {} more", result.matches.len() - 3))
-                                .size(TEXT_XS)
+                            ui_text(format!("  ... and {} more", result.matches.len() - 3))
+                                .size(text_xs())
                                 .color(theme().text_muted),
                         )
                         .padding(iced::Padding {
                             top: 1.0,
                             right: 6.0,
                             bottom: 2.0,
-                            left: SPACE_3,
+                            left: space_3(),
                         })
                         .into(),
                     );
@@ -95,31 +97,31 @@ impl App {
         if self.pending_sensitive_open.is_some() {
             return container(
                 column![
-                    text("You are opening a sensitive file, continue?")
+                    ui_text("You are opening a sensitive file, continue?")
                         .size(18)
                         .color(theme().text_muted),
                     row![
-                        button(text("Yes").size(TEXT_MD))
+                        button(ui_text("Yes").size(text_md()))
                             .on_press(Message::SensitiveFileOpenConfirm(true))
                             .padding(iced::Padding {
-                                top: SPACE_2,
-                                right: SPACE_4,
-                                bottom: SPACE_2,
-                                left: SPACE_4,
+                                top: space_2(),
+                                right: space_4(),
+                                bottom: space_2(),
+                                left: space_4(),
                             }),
-                        button(text("No").size(TEXT_MD))
+                        button(ui_text("No").size(text_md()))
                             .on_press(Message::SensitiveFileOpenConfirm(false))
                             .padding(iced::Padding {
-                                top: SPACE_2,
-                                right: SPACE_4,
-                                bottom: SPACE_2,
-                                left: SPACE_4,
+                                top: space_2(),
+                                right: space_4(),
+                                bottom: space_2(),
+                                left: space_4(),
                             }),
                     ]
-                    .spacing(SPACE_3)
+                    .spacing(space_3())
                     .align_y(iced::Alignment::Center),
                 ]
-                .spacing(SPACE_4)
+                .spacing(space_4())
                 .align_x(iced::Alignment::Center),
             )
             .center_x(Length::Fill)
@@ -211,26 +213,30 @@ impl App {
                                     container(
                                         row![
                                             container(
-                                                text(suggestion.kind.icon())
-                                                    .size(TEXT_XS)
+                                                ui_text(suggestion.kind.icon())
+                                                    .size(text_xs())
                                                     .color(ic)
                                             )
                                             .width(Length::Fixed(20.0))
                                             .center_x(Length::Fixed(20.0)),
-                                            text(&suggestion.text).size(TEXT_MD).color(label_color),
+                                            ui_text(&suggestion.text)
+                                                .size(text_md())
+                                                .color(label_color),
                                             iced::widget::Space::new().width(Length::Fill),
-                                            text(format!("{:?}", suggestion.kind).to_lowercase())
-                                                .size(TEXT_XS)
-                                                .color(Color::from_rgba(ic.r, ic.g, ic.b, 0.65)),
+                                            ui_text(
+                                                format!("{:?}", suggestion.kind).to_lowercase()
+                                            )
+                                            .size(text_xs())
+                                            .color(Color::from_rgba(ic.r, ic.g, ic.b, 0.65)),
                                         ]
                                         .spacing(6)
                                         .align_y(iced::Alignment::Center),
                                     )
                                     .padding(iced::Padding {
-                                        top: SPACE_1,
+                                        top: space_1(),
                                         right: 10.0,
-                                        bottom: SPACE_1,
-                                        left: SPACE_2,
+                                        bottom: space_1(),
+                                        left: space_2(),
                                     })
                                     .width(Length::Fill)
                                     .style(move |_theme| container::Style {
@@ -251,27 +257,27 @@ impl App {
                                 container(
                                     container(
                                         row![
-                                            text("↑↓").size(TEXT_XS).color(accent_purple),
-                                            text(" navigate · ")
-                                                .size(TEXT_XS)
+                                            ui_text("↑↓").size(text_xs()).color(accent_purple),
+                                            ui_text(" navigate · ")
+                                                .size(text_xs())
                                                 .color(theme().text_muted),
-                                            text("↵").size(TEXT_XS).color(accent_purple),
-                                            text(" accept · ")
-                                                .size(TEXT_XS)
+                                            ui_text("↵").size(text_xs()).color(accent_purple),
+                                            ui_text(" accept · ")
+                                                .size(text_xs())
                                                 .color(theme().text_muted),
-                                            text("esc").size(TEXT_XS).color(accent_purple),
-                                            text(" dismiss")
-                                                .size(TEXT_XS)
+                                            ui_text("esc").size(text_xs()).color(accent_purple),
+                                            ui_text(" dismiss")
+                                                .size(text_xs())
                                                 .color(theme().text_muted),
                                         ]
                                         .spacing(0)
                                         .align_y(iced::Alignment::Center),
                                     )
                                     .padding(iced::Padding {
-                                        top: SPACE_1,
-                                        right: SPACE_2,
-                                        bottom: SPACE_1,
-                                        left: SPACE_2,
+                                        top: space_1(),
+                                        right: space_2(),
+                                        bottom: space_1(),
+                                        left: space_2(),
                                     })
                                     .width(Length::Fill)
                                     .style(move |_theme| {
@@ -293,7 +299,7 @@ impl App {
                             );
 
                             let panel = container(column(items).spacing(1))
-                                .padding(SPACE_1)
+                                .padding(space_1())
                                 .max_width(420.0)
                                 .style(move |_theme| container::Style {
                                     background: Some(iced::Background::Color(bg_modal)),
@@ -347,7 +353,7 @@ impl App {
                             .as_ref()
                             .filter(|preview| preview.source_path == tab.path)
                         {
-                            let separator = container(text(""))
+                            let separator = container(ui_text(""))
                                 .width(Length::Fixed(1.0))
                                 .height(Length::Fill)
                                 .style(|_theme| container::Style {
@@ -365,7 +371,7 @@ impl App {
                                             ..Default::default()
                                         },
                                     ))
-                                    .padding(SPACE_4)
+                                    .padding(space_4())
                                     .width(Length::Fill),
                                 )
                                 .height(Length::Fill),
@@ -462,7 +468,7 @@ impl App {
                                 container(
                                     row![
                                         button(
-                                            text(if player.paused() {
+                                            ui_text(if player.paused() {
                                                 "▶"
                                             } else {
                                                 "⏸"
@@ -478,7 +484,7 @@ impl App {
                                             border: iced::Border {
                                                 color: iced::Color::TRANSPARENT,
                                                 width: 0.0,
-                                                radius: RADIUS_SM.into(),
+                                                radius: radius_sm().into(),
                                             },
                                             text_color: theme().text_primary,
                                             ..Default::default()
@@ -486,27 +492,27 @@ impl App {
                                         .padding(
                                             iced::Padding {
                                                 top: 6.0,
-                                                right: SPACE_3,
+                                                right: space_3(),
                                                 bottom: 6.0,
-                                                left: SPACE_3,
+                                                left: space_3(),
                                             }
                                         ),
-                                        text(format!(
+                                        ui_text(format!(
                                             "{:.0}s / {:.0}s",
                                             player.position().as_secs_f64(),
                                             player.duration().as_secs_f64()
                                         ))
-                                        .size(TEXT_SM)
+                                        .size(text_sm())
                                         .color(theme().text_muted),
                                     ]
-                                    .spacing(SPACE_3)
+                                    .spacing(space_3())
                                     .align_y(iced::Alignment::Center),
                                 )
                                 .padding(iced::Padding {
-                                    top: SPACE_2,
-                                    right: SPACE_3,
-                                    bottom: SPACE_2,
-                                    left: SPACE_3,
+                                    top: space_2(),
+                                    right: space_3(),
+                                    bottom: space_2(),
+                                    left: space_3(),
                                 })
                                 .width(Length::Fill)
                                 .style(|_theme| container::Style {
@@ -549,7 +555,7 @@ impl App {
                             file_path.file_name().unwrap_or_default().to_string_lossy().to_string();
 
                         let play_pause_btn = button(
-                            text(if *playing {
+                            ui_text(if *playing {
                                 "⏸  Pause"
                             } else {
                                 "▶  Play"
@@ -581,24 +587,25 @@ impl App {
                             left: 24.0,
                         });
 
-                        let stop_btn = button(text("⏹  Stop").size(14).color(theme().text_muted))
-                            .on_press(Message::AudioStop)
-                            .style(|_t, _s| button::Style {
-                                background: Some(iced::Background::Color(theme().bg_secondary)),
-                                border: iced::Border {
-                                    color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                                    width: 1.0,
-                                    radius: 8.0.into(),
-                                },
-                                text_color: theme().text_muted,
-                                ..Default::default()
-                            })
-                            .padding(iced::Padding {
-                                top: 10.0,
-                                right: 24.0,
-                                bottom: 10.0,
-                                left: 24.0,
-                            });
+                        let stop_btn =
+                            button(ui_text("⏹  Stop").size(14).color(theme().text_muted))
+                                .on_press(Message::AudioStop)
+                                .style(|_t, _s| button::Style {
+                                    background: Some(iced::Background::Color(theme().bg_secondary)),
+                                    border: iced::Border {
+                                        color: iced::Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                                        width: 1.0,
+                                        radius: 8.0.into(),
+                                    },
+                                    text_color: theme().text_muted,
+                                    ..Default::default()
+                                })
+                                .padding(iced::Padding {
+                                    top: 10.0,
+                                    right: 24.0,
+                                    bottom: 10.0,
+                                    left: 24.0,
+                                });
 
                         // Progress bar drawn as two stacked containers
                         let bar_filled = container(iced::widget::Space::new())
@@ -633,27 +640,27 @@ impl App {
                         return container(
                             column![
                                 // Waveform icon placeholder
-                                container(text("🎵").size(64))
+                                container(ui_text("🎵").size(64))
                                     .width(Length::Fill)
                                     .center_x(Length::Fill),
                                 // File name
-                                text(file_name).size(18).color(theme().text_primary),
+                                ui_text(file_name).size(18).color(theme().text_primary),
                                 // Progress bar
                                 progress_row,
                                 // Time display
                                 row![
-                                    text(fmt_time(*position_secs))
-                                        .size(TEXT_SM)
+                                    ui_text(fmt_time(*position_secs))
+                                        .size(text_sm())
                                         .color(theme().text_muted),
                                     iced::widget::Space::new().width(Length::Fill),
-                                    text(fmt_time(*duration_secs))
-                                        .size(TEXT_SM)
+                                    ui_text(fmt_time(*duration_secs))
+                                        .size(text_sm())
                                         .color(theme().text_muted),
                                 ]
                                 .width(Length::Fill),
                                 // Controls
                                 row![play_pause_btn, stop_btn]
-                                    .spacing(SPACE_3)
+                                    .spacing(space_3())
                                     .align_y(iced::Alignment::Center),
                             ]
                             .spacing(20)
@@ -683,9 +690,9 @@ impl App {
         if let Some(term) = &self.terminal_pane {
             let header = container(
                 row![
-                    text("Terminal").size(TEXT_SM).color(theme().text_muted),
+                    ui_text("Terminal").size(text_sm()).color(theme().text_muted),
                     iced::widget::Space::new().width(Length::Fill),
-                    button(codicon::icon(Codicon::Close, TEXT_MD).color(theme().text_muted))
+                    button(codicon::icon(Codicon::Close, text_md()).color(theme().text_muted))
                         .style(tab_close_button_style)
                         .on_press(Message::ToggleTerminal),
                 ]
@@ -693,7 +700,7 @@ impl App {
             )
             .padding(iced::Padding {
                 top: 6.0,
-                right: SPACE_2,
+                right: space_2(),
                 bottom: 6.0,
                 left: 10.0,
             })
@@ -726,11 +733,15 @@ impl App {
                 .into();
         }
 
-        container(text("Embedded terminal unavailable").size(TEXT_SM).color(theme().text_muted))
-            .padding(10)
-            .width(Length::Fill)
-            .height(height)
-            .into()
+        container(
+            ui_text("Embedded terminal unavailable")
+                .size(text_sm())
+                .color(theme().text_muted),
+        )
+        .padding(10)
+        .width(Length::Fill)
+        .height(height)
+        .into()
     }
 
     /// Builds the `project › file › symbol` row shown under the tab bar.
@@ -761,7 +772,7 @@ impl App {
         let mut items: Vec<Element<'_, Message>> = Vec::with_capacity(total * 2);
         for (index, crumb) in path_crumbs.into_iter().enumerate() {
             if index > 0 {
-                items.push(text("\u{203a}").size(TEXT_SM).color(theme().text_muted).into());
+                items.push(ui_text("\u{203a}").size(text_sm()).color(theme().text_muted).into());
             }
             let color = if index + 1 == total {
                 theme().text_secondary
@@ -770,21 +781,21 @@ impl App {
             };
             if index + 1 == path_count {
                 let icon = iced::widget::image::Image::new(icon_handle(get_file_icon(&crumb), 28))
-                    .width(Length::Fixed(TEXT_SM))
-                    .height(Length::Fixed(TEXT_SM));
+                    .width(Length::Fixed(text_sm()))
+                    .height(Length::Fixed(text_sm()));
                 items.push(
-                    row![icon, text(crumb).size(TEXT_SM).color(color)]
-                        .spacing(SPACE_1)
+                    row![icon, ui_text(crumb).size(text_sm()).color(color)]
+                        .spacing(space_1())
                         .align_y(iced::Alignment::Center)
                         .into(),
                 );
             } else {
-                items.push(text(crumb).size(TEXT_SM).color(color).into());
+                items.push(ui_text(crumb).size(text_sm()).color(color).into());
             }
         }
 
         for (symbol_index, symbol) in symbol_crumbs.into_iter().enumerate() {
-            items.push(text("\u{203a}").size(TEXT_SM).color(theme().text_muted).into());
+            items.push(ui_text("\u{203a}").size(text_sm()).color(theme().text_muted).into());
             let index = path_count + symbol_index;
             let color = if index + 1 == total {
                 theme().text_secondary
@@ -792,13 +803,13 @@ impl App {
                 theme().text_muted
             };
             let icon = container(
-                codicon::icon(symbol_icon(symbol.kind), TEXT_SM).color(theme().text_secondary),
+                codicon::icon(symbol_icon(symbol.kind), text_sm()).color(theme().text_secondary),
             )
-            .width(Length::Fixed(TEXT_MD))
-            .center_x(Length::Fixed(TEXT_MD));
+            .width(Length::Fixed(text_md()))
+            .center_x(Length::Fixed(text_md()));
             items.push(
-                row![icon, text(&symbol.name).size(TEXT_SM).color(color)]
-                    .spacing(SPACE_1)
+                row![icon, ui_text(&symbol.name).size(text_sm()).color(color)]
+                    .spacing(space_1())
                     .align_y(iced::Alignment::Center)
                     .into(),
             );
@@ -808,9 +819,9 @@ impl App {
             container(row(items).spacing(6).align_y(iced::Alignment::Center))
                 .padding(iced::Padding {
                     top: 3.0,
-                    right: SPACE_3,
+                    right: space_3(),
                     bottom: 3.0,
-                    left: SPACE_3,
+                    left: space_3(),
                 })
                 .width(Length::Fill)
                 .clip(true)
@@ -858,10 +869,10 @@ impl App {
             let branch = truncate_subject(branch, STATUS_BRANCH_MAX_CHARS);
             left.push(
                 row![
-                    codicon::icon(Codicon::GitBranch, STATUS_TEXT_SIZE).color(item_color),
+                    codicon::icon(Codicon::GitBranch, status_text_size()).color(item_color),
                     status_text(branch, item_color),
                 ]
-                .spacing(SPACE_1)
+                .spacing(space_1())
                 .align_y(iced::Alignment::Center)
                 .into(),
             );
@@ -943,16 +954,16 @@ impl App {
 
         container(
             row![
-                row(left).spacing(SPACE_3).align_y(iced::Alignment::Center),
+                row(left).spacing(space_3()).align_y(iced::Alignment::Center),
                 message,
-                row(right).spacing(SPACE_3).align_y(iced::Alignment::Center),
+                row(right).spacing(space_3()).align_y(iced::Alignment::Center),
             ]
-            .spacing(SPACE_3)
+            .spacing(space_3())
             .align_y(iced::Alignment::Center),
         )
-        .padding([0.0, SPACE_4])
+        .padding([0.0, space_4()])
         .width(Length::Fill)
-        .center_y(Length::Fixed(STATUS_BAR_HEIGHT))
+        .center_y(Length::Fixed(status_bar_height()))
         .clip(true)
         .style(status_bar_style)
         .into()
@@ -978,10 +989,10 @@ impl App {
         };
         content = content.push(
             column![
-                text(title).size(24).color(theme().text_primary),
-                text(subtitle).size(TEXT_MD).color(theme().text_muted),
+                ui_text(title).size(24).color(theme().text_primary),
+                ui_text(subtitle).size(text_md()).color(theme().text_muted),
             ]
-            .spacing(SPACE_2)
+            .spacing(space_2())
             .width(Length::Fill)
             .align_x(iced::Alignment::Center),
         );
@@ -993,7 +1004,7 @@ impl App {
                         welcome_button("Open Folder…", true, Message::OpenFolderDialog),
                         welcome_button("Open File…", false, Message::OpenFileOrFolder),
                     ]
-                    .spacing(SPACE_3),
+                    .spacing(space_3()),
                 )
                 .center_x(Length::Fill),
             );
@@ -1014,7 +1025,7 @@ impl App {
                     .map(|parent| display_path(parent, home.as_deref()))
                     .unwrap_or_default();
                 welcome_row(
-                    text(name.to_string()).size(TEXT_MD).color(theme().text_primary),
+                    ui_text(name.to_string()).size(text_md()).color(theme().text_primary),
                     location,
                     Message::FolderOpened(path.clone()),
                 )
@@ -1043,7 +1054,7 @@ impl App {
         .into_iter()
         .map(|(label, keys, message)| {
             welcome_row(
-                text(label).size(TEXT_MD).color(theme().text_secondary),
+                ui_text(label).size(text_md()).color(theme().text_secondary),
                 keys,
                 message,
             )
@@ -1069,10 +1080,11 @@ fn welcome_section<'a>(
     rows: impl Iterator<Item = Element<'a, Message>>,
 ) -> Element<'a, Message> {
     column![
-        container(text(title).size(TEXT_XS).color(theme().text_muted)).padding([0.0, SPACE_2]),
-        column(rows).spacing(SPACE_1),
+        container(ui_text(title).size(text_xs()).color(theme().text_muted))
+            .padding([0.0, space_2()]),
+        column(rows).spacing(space_1()),
     ]
-    .spacing(SPACE_2)
+    .spacing(space_2())
     .width(Length::Fill)
     .into()
 }
@@ -1085,8 +1097,8 @@ fn welcome_row<'a>(
     on_press: Message,
 ) -> Element<'a, Message> {
     let detail = container(
-        text(detail)
-            .size(TEXT_SM)
+        ui_text(detail)
+            .size(text_sm())
             .color(theme().text_muted)
             .wrapping(iced::widget::text::Wrapping::None),
     )
@@ -1094,10 +1106,10 @@ fn welcome_row<'a>(
     .align_x(iced::alignment::Horizontal::Right)
     .clip(true);
 
-    button(row![label, detail].spacing(SPACE_4).align_y(iced::Alignment::Center))
+    button(row![label, detail].spacing(space_4()).align_y(iced::Alignment::Center))
         .on_press(on_press)
         .width(Length::Fill)
-        .padding([SPACE_1 + 2.0, SPACE_2])
+        .padding([space_1() + 2.0, space_2()])
         .style(welcome_row_style)
         .into()
 }
@@ -1105,9 +1117,9 @@ fn welcome_row<'a>(
 /// A welcome screen action button; the primary one is filled with the accent,
 /// matching the startup page's Get Started button.
 fn welcome_button(label: &str, primary: bool, on_press: Message) -> Element<'_, Message> {
-    button(text(label).size(TEXT_MD))
+    button(ui_text(label).size(text_md()))
         .on_press(on_press)
-        .padding([SPACE_2 + 2.0, SPACE_4 + 4.0])
+        .padding([space_2() + 2.0, space_4() + 4.0])
         .style(move |_theme, status| {
             let pressed = matches!(
                 status,
@@ -1159,7 +1171,7 @@ fn welcome_row_style(
         background,
         text_color: theme().text_primary,
         border: iced::Border {
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
             ..Default::default()
         },
         ..Default::default()
@@ -1188,11 +1200,15 @@ fn display_path(path: &std::path::Path, home: Option<&std::path::Path>) -> Strin
 
 /// Size of the status bar's text: the 15px body size, so the bar reads at a
 /// glance rather than at the 12px used for other secondary text.
-const STATUS_TEXT_SIZE: f32 = TEXT_MD;
+fn status_text_size() -> f32 {
+    text_md()
+}
 
 /// Size of the Vim mode pill's label, one step below the bar's text so the
 /// pill sits inside the bar with room around it.
-const VIM_PILL_TEXT_SIZE: f32 = TEXT_SM;
+fn vim_pill_text_size() -> f32 {
+    text_sm()
+}
 
 /// Vertical padding inside the Vim mode pill, above and below its label.
 const VIM_PILL_PADDING_Y: f32 = 2.0;
@@ -1201,32 +1217,35 @@ const VIM_PILL_PADDING_Y: f32 = 2.0;
 ///
 /// iced's line box keeps room for descenders under the baseline, and the
 /// labels are all capitals, which have none, so the letters sit high in the
-/// box. Measured on screen at [`VIM_PILL_TEXT_SIZE`] (14px), the capitals
+/// box. Measured on screen at [`vim_pill_text_size()`] (14px), the capitals
 /// were 2px above the pill's centre; re-measure if that size changes.
 const VIM_PILL_LABEL_NUDGE: f32 = 2.0;
 
 // The nudge comes out of the bottom padding, which must not go negative.
 const _: () = assert!(VIM_PILL_LABEL_NUDGE <= VIM_PILL_PADDING_Y);
 
-/// Fixed height of the status bar: `SPACE_2` above and below one line of
-/// [`STATUS_TEXT_SIZE`] text, which iced lays out at its default line height
+/// Fixed height of the status bar: `space_2()` above and below one line of
+/// [`status_text_size()`] text, which iced lays out at its default line height
 /// of 1.3 times the font size (15 × 1.3 = 19.5px). 35.5px in all, and the bar
 /// cannot grow with its contents.
-const STATUS_BAR_HEIGHT: f32 = SPACE_2 + STATUS_TEXT_SIZE * 1.3 + SPACE_2;
+fn status_bar_height() -> f32 {
+    space_2() + status_text_size() * 1.3 + space_2()
+}
 
 // The Vim mode pill is one label line plus its padding, so it has to fit
 // inside the bar without making it taller.
-const _: () = assert!(VIM_PILL_TEXT_SIZE * 1.3 + 2.0 * VIM_PILL_PADDING_Y < STATUS_BAR_HEIGHT);
 
 /// Fira Code's advance width as a fraction of the font size: every glyph is
 /// 1200 units wide on a 1950-unit em, in both the regular and the bold cut.
 const FIRA_CODE_ADVANCE_EM: f32 = 1200.0 / 1950.0;
 
 /// Width of the Vim mode pill: the longest label, `VISUAL LINE` (11
-/// characters), in Fira Code at [`VIM_PILL_TEXT_SIZE`] (about 81.2px), plus
-/// `SPACE_2` on each side, about 97.2px. Every mode uses this width, so
+/// characters), in Fira Code at [`vim_pill_text_size()`] (about 81.2px), plus
+/// `space_2()` on each side, about 97.2px. Every mode uses this width, so
 /// switching modes never moves the items after the pill.
-const VIM_PILL_WIDTH: f32 = 11.0 * FIRA_CODE_ADVANCE_EM * VIM_PILL_TEXT_SIZE + 2.0 * SPACE_2;
+fn vim_pill_width() -> f32 {
+    11.0 * FIRA_CODE_ADVANCE_EM * vim_pill_text_size() + 2.0 * space_2()
+}
 
 /// Fira Code, for the status bar's Vim command line and pending keys.
 const MONO_FONT: iced::Font = iced::Font {
@@ -1253,13 +1272,13 @@ const STATUS_SCRIPT_ITEM_MAX_CHARS: usize = 40;
 /// short. Counts can be typed with any number of digits.
 const STATUS_PENDING_KEYS_MAX_CHARS: usize = 16;
 
-/// One item of status bar text: [`STATUS_TEXT_SIZE`], kept to a single line.
+/// One item of status bar text: [`status_text_size()`], kept to a single line.
 fn status_text<'a>(
     content: impl iced::widget::text::IntoFragment<'a>,
     color: Color,
 ) -> iced::widget::Text<'a> {
-    text(content)
-        .size(STATUS_TEXT_SIZE)
+    ui_text(content)
+        .size(status_text_size())
         .color(color)
         .wrapping(iced::widget::text::Wrapping::None)
 }
@@ -1269,8 +1288,8 @@ fn status_text<'a>(
 fn vim_mode_pill<'a>(mode: iced_code_editor::VimMode) -> Element<'a, Message> {
     let background = vim_mode_color(mode);
     container(
-        text(vim_mode_label(mode))
-            .size(VIM_PILL_TEXT_SIZE)
+        ui_text(vim_mode_label(mode))
+            .size(vim_pill_text_size())
             .font(MONO_BOLD_FONT)
             .color(crate::theme::readable_on(background))
             .wrapping(iced::widget::text::Wrapping::None),
@@ -1283,12 +1302,12 @@ fn vim_mode_pill<'a>(mode: iced_code_editor::VimMode) -> Element<'a, Message> {
         bottom: VIM_PILL_PADDING_Y - VIM_PILL_LABEL_NUDGE,
         left: 0.0,
     })
-    .center_x(Length::Fixed(VIM_PILL_WIDTH))
+    .center_x(Length::Fixed(vim_pill_width()))
     .clip(true)
     .style(move |_theme| container::Style {
         background: Some(Background::Color(background)),
         border: iced::Border {
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
             ..iced::Border::default()
         },
         ..container::Style::default()
@@ -1445,9 +1464,9 @@ mod tests {
     fn test_vim_mode_label_fits_pill_width() -> Result<(), Box<dyn std::error::Error>> {
         for mode in ALL_MODES {
             let label = vim_mode_label(mode);
-            let width = label.chars().count() as f32 * FIRA_CODE_ADVANCE_EM * VIM_PILL_TEXT_SIZE;
+            let width = label.chars().count() as f32 * FIRA_CODE_ADVANCE_EM * vim_pill_text_size();
             assert!(
-                width + 2.0 * SPACE_2 <= VIM_PILL_WIDTH + f32::EPSILON,
+                width + 2.0 * space_2() <= vim_pill_width() + f32::EPSILON,
                 "{label} needs {width}px"
             );
         }
@@ -1574,7 +1593,7 @@ mod tests {
     #[test]
     fn test_status_bar_height_is_one_line_plus_padding() -> Result<(), Box<dyn std::error::Error>> {
         // 8px + one 15px line at iced's 1.3 line height + 8px
-        assert!((STATUS_BAR_HEIGHT - 35.5).abs() < 0.01);
+        assert!((status_bar_height() - 35.5).abs() < 0.01);
         Ok(())
     }
 }

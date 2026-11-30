@@ -126,6 +126,8 @@ pub enum Message {
     SettingsNavigate(String),
     /// Set additional UI zoom, preserving the OS display scale.
     SettingsUiScaleChanged(f32),
+    /// Updates a validated appearance preference from Settings.
+    SettingsAppearanceChanged(&'static str, crate::config::preferences::OptionValue),
     /// Set the source text size in all open editors.
     SettingsEditorFontSizeChanged(f32),
     /// Set the embedded terminal size without restarting its shell.
