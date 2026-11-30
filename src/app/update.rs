@@ -276,7 +276,7 @@ impl App {
         if self.window_size_dirty {
             self.window_size_dirty = false;
             // a failed size save is non-fatal and the next save retries
-            let _ = prefs::save_preferences(&self.editor_preferences);
+            let _ = self.save_preferences();
         }
     }
 
@@ -1889,7 +1889,7 @@ impl App {
             },
             Message::SidebarResizeEnd => {
                 if self.resizing_sidebar {
-                    let _ = prefs::save_preferences(&self.editor_preferences);
+                    let _ = self.save_preferences();
                 }
                 self.resizing_sidebar = false;
                 self.resize_start_x = None;
@@ -2932,7 +2932,7 @@ impl App {
                 self.editor_preferences.follow_system_appearance =
                     !self.editor_preferences.follow_system_appearance;
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 if self.editor_preferences.follow_system_appearance {
                     iced::system::theme().map(Message::SystemAppearanceChanged)
                 } else {
@@ -2944,13 +2944,13 @@ impl App {
             },
             Message::SettingsSelectLightTheme(name) => {
                 self.editor_preferences.light_theme_name = name;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 self.apply_system_appearance_theme();
                 iced::Task::none()
             },
             Message::SettingsSelectDarkTheme(name) => {
                 self.editor_preferences.dark_theme_name = name;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 self.apply_system_appearance_theme();
                 iced::Task::none()
             },
@@ -3012,7 +3012,7 @@ impl App {
                 iced::Task::none()
             },
             Message::SettingsSavePreferences => {
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 self.apply_indent_style_to_tabs();
                 self.apply_auto_indent_to_tabs();
                 self.apply_show_whitespace_to_tabs();
@@ -3038,7 +3038,7 @@ impl App {
                 self.active_theme_name = name.clone();
                 self.editor_preferences.theme_name = name;
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsReloadTheme => {
@@ -3051,7 +3051,7 @@ impl App {
                 self.active_theme_name = "Custom (theme.lua)".to_string();
                 self.editor_preferences.theme_name = "Custom (theme.lua)".to_string();
                 self.theme_dropdown_open = false;
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::SettingsToggleTabDragFloating => {
@@ -3076,7 +3076,7 @@ impl App {
                         "disabled"
                     }
                 ));
-                let _ = prefs::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 iced::Task::none()
             },
             Message::ToggleLsp => {
@@ -3718,7 +3718,7 @@ impl App {
                 self.editor_preferences.theme_name = name;
                 self.editor_preferences.vim_mode_enabled = self.startup_vim_mode;
                 self.apply_vim_mode_to_tabs();
-                let _ = crate::config::preferences::save_preferences(&self.editor_preferences);
+                let _ = self.save_preferences();
                 let run_on_startup = self.startup_run_on_startup;
                 // Off the UI thread: Windows shells out to reg.exe.
                 std::thread::spawn(move || {
