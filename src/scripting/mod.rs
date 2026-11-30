@@ -11,6 +11,10 @@ use mlua::{HookTriggers, Lua, LuaOptions, Result as LuaResult, StdLib, Value, Vm
 
 use crate::config::preferences::OptionValue;
 
+pub mod keymap;
+
+use keymap::{KeyChord, UserKeymap};
+
 /// Instructions a restricted script may run before it's stopped, so a loop
 /// in a config file can't freeze Pinel.
 pub const RESTRICTED_INSTRUCTION_LIMIT: u64 = 50_000_000;
@@ -102,6 +106,32 @@ type CommandQueue = Arc<Mutex<Vec<EditorCommand>>>;
 /// Current option values, as `pinel.opt` reads them.
 type OptionSnapshot = Arc<Mutex<Vec<(&'static str, OptionValue)>>>;
 
+/// What a `pinel.keymap` binding does.
+enum BindingAction {
+    /// Run a command by name, like the command palette.
+    Command(String),
+    /// Call a Lua function kept in the registry.
+    Lua(mlua::RegistryKey),
+}
+
+/// Keymap state built up by `pinel.keymap` calls.
+#[derive(Default)]
+struct KeymapState {
+    bindings: Vec<(KeyChord, BindingAction)>,
+    disabled: Vec<KeyChord>,
+}
+
+type SharedKeymap = Arc<Mutex<KeymapState>>;
+
+/// What running a keymap binding asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindingOutcome {
+    /// Run the named command.
+    RunCommand(String),
+    /// A Lua function ran; apply the commands it queued.
+    Ran,
+}
+
 /// The Lua runtime for the user's `init.lua`, kept for the whole session.
 ///
 /// The `pinel.*` API queues [`EditorCommand`]s, which the app takes with
@@ -115,6 +145,7 @@ pub struct ScriptRuntime {
     lua: Lua,
     queue: CommandQueue,
     options: OptionSnapshot,
+    keymap: SharedKeymap,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -129,12 +160,47 @@ impl ScriptRuntime {
         let lua = Lua::new();
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
-        install_api(&lua, &queue, &options).map_err(|e| lua_error_message(&e))?;
+        let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
+        install_api(&lua, &queue, &options, &keymap).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
             options,
+            keymap,
         })
+    }
+
+    /// The keymap `pinel.keymap` built, for [`keymap::publish`].
+    pub fn user_keymap(&self) -> UserKeymap {
+        let state = self.keymap.lock().unwrap_or_else(|e| e.into_inner());
+        UserKeymap {
+            bindings: state
+                .bindings
+                .iter()
+                .enumerate()
+                .map(|(index, (chord, _))| (chord.clone(), index))
+                .collect(),
+            disabled: state.disabled.clone(),
+        }
+    }
+
+    /// Runs keymap binding `index`: returns the command to run, or calls the
+    /// Lua function (whose queued commands [`take_commands`](Self::take_commands)
+    /// then returns).
+    pub fn run_binding(&self, index: usize) -> Result<BindingOutcome, String> {
+        let state = self.keymap.lock().unwrap_or_else(|e| e.into_inner());
+        match state.bindings.get(index) {
+            Some((_, BindingAction::Command(name))) => Ok(BindingOutcome::RunCommand(name.clone())),
+            Some((_, BindingAction::Lua(key))) => {
+                let function: mlua::Function =
+                    self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
+                // Release the lock: the function may call pinel.keymap itself.
+                drop(state);
+                function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
+                Ok(BindingOutcome::Ran)
+            },
+            None => Err(format!("keymap binding {index} no longer exists")),
+        }
     }
 
     /// Sets the option values `pinel.opt` reads, e.g. from preferences
@@ -278,10 +344,93 @@ fn lookup_option(
     })
 }
 
+/// A command name `pinel.keymap` can bind, or a Lua error suggesting the
+/// closest one.
+fn check_command_name(lua: &Lua, name: &str) -> LuaResult<()> {
+    use crate::features::command_palette::RUNNABLE_COMMANDS;
+    if RUNNABLE_COMMANDS.contains(&name) {
+        return Ok(());
+    }
+    let guess = RUNNABLE_COMMANDS
+        .iter()
+        .map(|c| {
+            (
+                crate::theme::edit_distance(&name.to_lowercase(), &c.to_lowercase()),
+                *c,
+            )
+        })
+        .filter(|(d, _)| *d <= 3)
+        .min_by_key(|(d, _)| *d);
+    Err(located_error(
+        lua,
+        match guess {
+            Some((_, guess)) => format!("unknown command \"{name}\" (did you mean \"{guess}\"?)"),
+            None => format!("unknown command \"{name}\""),
+        },
+    ))
+}
+
+/// Installs `pinel.keymap.set(chord, command_or_function)` and
+/// `pinel.keymap.del(chord)`.
+fn install_keymap(lua: &Lua, pinel: &mlua::Table, keymap: &SharedKeymap) -> LuaResult<()> {
+    let table = lua.create_table()?;
+
+    let state = Arc::clone(keymap);
+    table.set(
+        "set",
+        lua.create_function(move |lua, (chord, action): (String, Value)| {
+            let chord = KeyChord::parse(&chord).map_err(|e| located_error(lua, e))?;
+            let action = match action {
+                Value::String(name) => {
+                    let name = name.to_str()?.to_string();
+                    check_command_name(lua, &name)?;
+                    BindingAction::Command(name)
+                },
+                Value::Function(function) => {
+                    BindingAction::Lua(lua.create_registry_value(function)?)
+                },
+                other => {
+                    return Err(located_error(
+                        lua,
+                        format!(
+                            "pinel.keymap.set needs a command name or a function, got a {}",
+                            other.type_name()
+                        ),
+                    ))
+                },
+            };
+            state.lock().unwrap_or_else(|e| e.into_inner()).bindings.push((chord, action));
+            Ok(())
+        })?,
+    )?;
+
+    let state = Arc::clone(keymap);
+    table.set(
+        "del",
+        lua.create_function(move |lua, chord: String| {
+            let chord = KeyChord::parse(&chord).map_err(|e| located_error(lua, e))?;
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            state.bindings.retain(|(c, _)| *c != chord);
+            if !state.disabled.contains(&chord) {
+                state.disabled.push(chord);
+            }
+            Ok(())
+        })?,
+    )?;
+
+    pinel.set("keymap", table)
+}
+
 /// Installs the global `pinel` table.
-fn install_api(lua: &Lua, queue: &CommandQueue, options: &OptionSnapshot) -> LuaResult<()> {
+fn install_api(
+    lua: &Lua,
+    queue: &CommandQueue,
+    options: &OptionSnapshot,
+    keymap: &SharedKeymap,
+) -> LuaResult<()> {
     let pinel = lua.create_table()?;
     install_opt(lua, &pinel, queue, options)?;
+    install_keymap(lua, &pinel, keymap)?;
     let theme = lua.create_table()?;
     let ui = lua.create_table()?;
 
@@ -540,6 +689,77 @@ mod tests {
         assert!(err.contains("vim_mode must be true or false"), "{err}");
         let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
         assert!(err.contains("theme can't be set to a table"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_keymap_set_command_and_function() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.keymap.set("ctrl+alt+t", "Toggle Terminal")
+               pinel.keymap.set("f5", function() pinel.ui.show_sidebar(false) end)"#,
+            "init.lua",
+        )?;
+        let keymap = runtime.user_keymap();
+        assert_eq!(keymap.bindings.len(), 2);
+        assert_eq!(
+            runtime.run_binding(0)?,
+            BindingOutcome::RunCommand("Toggle Terminal".into())
+        );
+        assert_eq!(runtime.run_binding(1)?, BindingOutcome::Ran);
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::SetSidebarVisible(false)]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_keymap_del_disables_and_removes() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.keymap.set("cmd+w", "Save File") pinel.keymap.del("cmd+w")"#,
+            "init.lua",
+        )?;
+        let keymap = runtime.user_keymap();
+        assert!(keymap.bindings.is_empty());
+        assert_eq!(keymap.disabled, vec![KeyChord::parse("cmd+w")?]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_keymap_errors_point_at_the_line() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        let err = runtime
+            .run("\npinel.keymap.set('ctrl+k', 'Toggle Termnal')", "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.starts_with("init.lua:2:"), "{err}");
+        assert!(err.contains("did you mean \"Toggle Terminal\"?"), "{err}");
+
+        let err = runtime
+            .run("pinel.keymap.set('j', 'Save File')", "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("doesn't block typing"), "{err}");
+
+        let err = runtime
+            .run("pinel.keymap.set('ctrl+k', 42)", "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("needs a command name or a function"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_keymap_lua_error_is_reported() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            "pinel.keymap.set('f6', function() error('nope') end)",
+            "init.lua",
+        )?;
+        let err = runtime.run_binding(0).err().unwrap_or_default();
+        assert!(err.contains("init.lua:1: nope"), "{err}");
         Ok(())
     }
 

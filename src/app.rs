@@ -868,7 +868,52 @@ impl App {
         }
 
         self.script_runtime = startup_script.runtime;
+        scripting::keymap::publish(
+            self.script_runtime
+                .as_ref()
+                .map(scripting::ScriptRuntime::user_keymap)
+                .unwrap_or_default(),
+        );
         problems
+    }
+
+    /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
+    /// function whose queued commands are then applied.
+    pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_binding(index) {
+            Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
+            Ok(scripting::BindingOutcome::Ran) => {
+                self.apply_queued_script_commands();
+                iced::Task::none()
+            },
+            Err(err) => {
+                // Anything queued before the error still applies.
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Applies commands Lua queued since the last call, reporting problems.
+    pub(super) fn apply_queued_script_commands(&mut self) {
+        let commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::take_commands)
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        for command in commands {
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(err);
+            }
+        }
+        if let Some(message) = config_problems_message(&problems) {
+            self.notification = Some(Notification::error(message));
+        }
     }
 
     /// Updates whatever depends on option `name` after it changed: open
