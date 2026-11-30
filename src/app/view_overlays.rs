@@ -97,7 +97,7 @@ impl App {
         };
         let palette = ToastPalette::for_kind(notification.kind);
 
-        let icon = container(text(palette.icon).size(14).color(palette.icon_color))
+        let icon = container(ui_text(palette.icon).size(14).color(palette.icon_color))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(26.0))
             .center_x(Length::Fixed(26.0))
@@ -112,12 +112,12 @@ impl App {
                 ..Default::default()
             });
 
-        let label = text(notification.message.as_str())
-            .size(TEXT_MD)
+        let label = ui_text(notification.message.as_str())
+            .size(text_md())
             .color(palette.text)
             .width(Length::Shrink);
 
-        let dismiss_btn = button(text("×").size(14).color(palette.dismiss))
+        let dismiss_btn = button(ui_text("×").size(14).color(palette.dismiss))
             .on_press(Message::DismissNotification)
             .style(move |_theme, _status| button::Style {
                 background: None,
@@ -127,9 +127,9 @@ impl App {
             })
             .padding(iced::Padding {
                 top: 0.0,
-                right: SPACE_1,
+                right: space_1(),
                 bottom: 0.0,
-                left: SPACE_2,
+                left: space_2(),
             });
 
         let toast_inner =
@@ -139,9 +139,9 @@ impl App {
             .max_width(560.0)
             .padding(iced::Padding {
                 top: 10.0,
-                right: SPACE_4,
+                right: space_4(),
                 bottom: 10.0,
-                left: SPACE_3,
+                left: space_3(),
             })
             .style(move |_theme| container::Style {
                 background: Some(Background::Color(palette.background)),
@@ -178,37 +178,40 @@ impl App {
             return iced::widget::Space::new().into();
         };
 
-        let label = text(format!(
+        let label = ui_text(format!(
             "Pinel {} is available (installed: {})",
             info.version,
             crate::features::updater::CURRENT_VERSION
         ))
-        .size(TEXT_MD)
+        .size(text_md())
         .color(Color::from_rgb(0.85, 0.93, 1.0));
 
-        let open_btn =
-            button(text("View release →").size(TEXT_MD).color(Color::from_rgb(0.55, 0.75, 1.0)))
-                .on_press(Message::OpenUrl(info.url.clone()))
-                .style(|_theme, _status| button::Style {
-                    background: Some(Background::Color(Color::from_rgba(0.30, 0.55, 1.0, 0.15))),
-                    border: iced::Border {
-                        color: Color::from_rgba(0.40, 0.65, 1.0, 0.35),
-                        width: 1.0,
-                        radius: RADIUS_SM.into(),
-                    },
-                    text_color: Color::from_rgb(0.55, 0.75, 1.0),
-                    ..Default::default()
-                })
-                .padding(iced::Padding {
-                    top: 5.0,
-                    right: SPACE_3,
-                    bottom: 5.0,
-                    left: SPACE_3,
-                });
+        let open_btn = button(
+            ui_text("View release →")
+                .size(text_md())
+                .color(Color::from_rgb(0.55, 0.75, 1.0)),
+        )
+        .on_press(Message::OpenUrl(info.url.clone()))
+        .style(|_theme, _status| button::Style {
+            background: Some(Background::Color(Color::from_rgba(0.30, 0.55, 1.0, 0.15))),
+            border: iced::Border {
+                color: Color::from_rgba(0.40, 0.65, 1.0, 0.35),
+                width: 1.0,
+                radius: radius_sm().into(),
+            },
+            text_color: Color::from_rgb(0.55, 0.75, 1.0),
+            ..Default::default()
+        })
+        .padding(iced::Padding {
+            top: 5.0,
+            right: space_3(),
+            bottom: 5.0,
+            left: space_3(),
+        });
 
         let dismiss_btn = button(
-            text("Remind me tomorrow")
-                .size(TEXT_SM)
+            ui_text("Remind me tomorrow")
+                .size(text_sm())
                 .color(Color::from_rgba(0.65, 0.80, 1.0, 0.7)),
         )
         .on_press(Message::DismissUpdateBanner)
@@ -220,25 +223,25 @@ impl App {
         })
         .padding(iced::Padding {
             top: 0.0,
-            right: SPACE_1,
+            right: space_1(),
             bottom: 0.0,
-            left: SPACE_2,
+            left: space_2(),
         });
 
-        let skip_btn =
-            button(text("Skip this version").size(TEXT_SM)).on_press(Message::SkipUpdateVersion);
+        let skip_btn = button(ui_text("Skip this version").size(text_sm()))
+            .on_press(Message::SkipUpdateVersion);
         let banner_inner = column![
             label,
-            row![open_btn, dismiss_btn, skip_btn].spacing(SPACE_2)
+            row![open_btn, dismiss_btn, skip_btn].spacing(space_2())
         ]
-        .spacing(SPACE_3);
+        .spacing(space_3());
 
         let banner = container(banner_inner)
             .padding(iced::Padding {
                 top: 10.0,
-                right: SPACE_4,
+                right: space_4(),
                 bottom: 10.0,
-                left: SPACE_4,
+                left: space_4(),
             })
             .style(|_theme| container::Style {
                 background: Some(Background::Color(Color::from_rgba(0.05, 0.10, 0.25, 0.96))),
@@ -273,14 +276,14 @@ impl App {
     pub(super) fn view_command_palette_overlay(&self) -> Element<'_, Message> {
         use iced::widget::{center, opaque, stack, Space};
 
-        let input = text_input("> Type a command...", &self.command_palette.input)
+        let input = ui_text_input("> Type a command...", &self.command_palette.input)
             .id(self.command_palette_input_id.clone())
             .on_input(Message::CommandPaletteQueryChanged)
-            .size(TEXT_LG)
+            .size(text_lg())
             .padding(iced::Padding {
-                top: SPACE_4,
+                top: space_4(),
                 right: 18.0,
-                bottom: SPACE_4,
+                bottom: space_4(),
                 left: 18.0,
             })
             .style(search_input_style)
@@ -295,13 +298,13 @@ impl App {
             items.push(
                 button(
                     row![
-                        text(&cmd.name).size(TEXT_MD).color(if is_selected {
+                        ui_text(&cmd.name).size(text_md()).color(if is_selected {
                             theme().text_primary
                         } else {
                             theme().text_muted
                         }),
                         iced::widget::Space::new().width(Length::Fill),
-                        text(shortcut_text).size(TEXT_XS).color(theme().text_dim),
+                        ui_text(shortcut_text).size(text_xs()).color(theme().text_dim),
                     ]
                     .align_y(iced::Alignment::Center),
                 )
@@ -360,42 +363,43 @@ impl App {
     }
 
     pub(super) fn view_find_replace_panel(&self) -> Element<'_, Message> {
-        let find_input = text_input("Find...", &self.find_replace.find_text)
+        let find_input = ui_text_input("Find...", &self.find_replace.find_text)
             .id(self.find_input_id.clone())
             .on_input(Message::FindQueryChanged)
-            .size(TEXT_MD)
+            .size(text_md())
             .padding(iced::Padding {
-                top: SPACE_2,
-                right: SPACE_3,
-                bottom: SPACE_2,
-                left: SPACE_3,
+                top: space_2(),
+                right: space_3(),
+                bottom: space_2(),
+                left: space_3(),
             })
             .style(search_input_style)
             .width(Length::Fill);
 
-        let replace_input = text_input("Replace...", &self.find_replace.replace_text)
+        let replace_input = ui_text_input("Replace...", &self.find_replace.replace_text)
             .id(self.replace_input_id.clone())
             .on_input(Message::ReplaceQueryChanged)
-            .size(TEXT_MD)
+            .size(text_md())
             .padding(iced::Padding {
-                top: SPACE_2,
-                right: SPACE_3,
-                bottom: SPACE_2,
-                left: SPACE_3,
+                top: space_2(),
+                right: space_3(),
+                bottom: space_2(),
+                left: space_3(),
             })
             .style(search_input_style)
             .width(Length::Fill);
 
-        let match_info =
-            text(self.find_replace.match_status()).size(TEXT_XS).color(theme().text_dim);
+        let match_info = ui_text(self.find_replace.match_status())
+            .size(text_xs())
+            .color(theme().text_dim);
 
         let case_btn = button(
-            text(if self.find_replace.case_sensitive {
+            ui_text(if self.find_replace.case_sensitive {
                 "Aa"
             } else {
                 "aa"
             })
-            .size(TEXT_XS),
+            .size(text_xs()),
         )
         .on_press(Message::ToggleCaseSensitive)
         .style(tab_close_button_style)
@@ -406,7 +410,7 @@ impl App {
             left: 6.0,
         });
 
-        let prev_btn = button(text("↑").size(TEXT_SM))
+        let prev_btn = button(ui_text("↑").size(text_sm()))
             .on_press(Message::FindPrev)
             .style(tab_close_button_style)
             .padding(iced::Padding {
@@ -416,7 +420,7 @@ impl App {
                 left: 6.0,
             });
 
-        let next_btn = button(text("↓").size(TEXT_SM))
+        let next_btn = button(ui_text("↓").size(text_sm()))
             .on_press(Message::FindNext)
             .style(tab_close_button_style)
             .padding(iced::Padding {
@@ -426,27 +430,27 @@ impl App {
                 left: 6.0,
             });
 
-        let replace_btn = button(text("Replace").size(TEXT_XS).color(theme().text_muted))
+        let replace_btn = button(ui_text("Replace").size(text_xs()).color(theme().text_muted))
             .on_press(Message::ReplaceOne)
             .style(tab_close_button_style)
             .padding(iced::Padding {
                 top: 3.0,
-                right: SPACE_2,
+                right: space_2(),
                 bottom: 3.0,
-                left: SPACE_2,
+                left: space_2(),
             });
 
-        let replace_all_btn = button(text("All").size(TEXT_XS).color(theme().text_muted))
+        let replace_all_btn = button(ui_text("All").size(text_xs()).color(theme().text_muted))
             .on_press(Message::ReplaceAll)
             .style(tab_close_button_style)
             .padding(iced::Padding {
                 top: 3.0,
-                right: SPACE_2,
+                right: space_2(),
                 bottom: 3.0,
-                left: SPACE_2,
+                left: space_2(),
             });
 
-        let close_btn = button(text("✕").size(TEXT_SM).color(theme().text_muted))
+        let close_btn = button(ui_text("✕").size(text_sm()).color(theme().text_muted))
             .on_press(Message::ToggleFindReplace)
             .style(tab_close_button_style)
             .padding(iced::Padding {
@@ -510,6 +514,22 @@ impl ToastPalette {
                 dismiss: Color::from_rgba(0.65, 0.90, 0.70, 0.7),
                 background: Color::from_rgba(0.07, 0.20, 0.10, 0.96),
                 border: Color::from_rgba(0.30, 0.78, 0.45, 0.40),
+            },
+            crate::app::NotificationKind::Info => {
+                let colors = theme();
+                Self {
+                    icon: "i",
+                    icon_color: colors.info,
+                    icon_background: colors.info.scale_alpha(0.15),
+                    icon_border: colors.info.scale_alpha(0.35),
+                    text: colors.text_primary,
+                    dismiss: colors.text_muted,
+                    background: Color {
+                        a: 0.97,
+                        ..colors.bg_secondary
+                    },
+                    border: colors.border_subtle,
+                }
             },
             crate::app::NotificationKind::Error => Self {
                 icon: "!",

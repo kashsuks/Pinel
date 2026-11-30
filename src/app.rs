@@ -12,12 +12,10 @@ use std::{
 use frostmark::MarkState;
 use iced::{
     keyboard::Modifiers,
-    widget::{
-        button, column, container, markdown, mouse_area, row, scrollable, stack, text, text_input,
-    },
+    widget::{button, column, container, markdown, mouse_area, row, scrollable, stack},
     window, Background, Color, Element, Length, Subscription,
 };
-use iced_code_editor::CodeEditor;
+use iced_code_editor::{CodeEditor, Message as EditorMessage};
 use iced_term::Terminal as IcedTerminal;
 
 use crate::{
@@ -136,6 +134,8 @@ pub enum NotificationKind {
     Success,
     /// Something went wrong and the user should know about it.
     Error,
+    /// Neutral information, e.g. from `pinel.ui.notify`.
+    Info,
 }
 
 /// toast notification metadata.
@@ -154,6 +154,15 @@ impl Notification {
         Self {
             message: message.into(),
             kind: NotificationKind::Success,
+            shown_at: Instant::now(),
+        }
+    }
+
+    /// A neutral toast showing `message`.
+    pub fn info(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Info,
             shown_at: Instant::now(),
         }
     }
@@ -368,13 +377,29 @@ pub struct App {
     last_theme_problem: Option<String>,
     /// The operating system's appearance, once known.
     system_appearance: Option<iced::theme::Mode>,
-    /// Lua runtime `init.lua` ran in, kept for the session.
-    script_runtime: Option<scripting::ScriptRuntime>,
-    /// Commands `pinel.commands.run` asked for, run by `take_script_tasks`.
-    pending_script_runs: Vec<String>,
+    /// Lua runtimes kept for the session: the user's `init.lua` first, then
+    /// each enabled plugin.
+    script_hosts: Vec<ScriptHost>,
+    /// For each published keymap binding: (host index, binding index).
+    keymap_targets: Vec<(usize, usize)>,
+    /// Plugins found on disk and whether each loaded, for Settings.
+    plugin_listing: Vec<(
+        crate::config::plugins::PluginInfo,
+        crate::config::plugins::PluginStatus,
+    )>,
+    /// What scripts asked for, in order, carried out by `take_script_tasks`.
+    pending_script_actions: Vec<ScriptAction>,
     /// How many more `pinel.commands.run` calls the current user action may
     /// make, so a command that runs itself can't loop forever.
     script_run_budget: u32,
+    /// When `script_run_budget` was last refilled. It refills after a second,
+    /// so loops through event handlers stop but normal use never runs out.
+    script_run_budget_reset_at: Instant,
+    /// `pinel.on` events waiting to be sent to handlers after this message.
+    pending_events: Vec<(&'static str, scripting::EventPayload)>,
+    /// State when events were last worked out, so changes made between
+    /// messages (including by handlers) aren't missed.
+    last_event_snapshot: Option<EventSnapshot>,
     /// Options `init.lua` set with `pinel.opt`, kept out of preferences.lua.
     script_option_overrides: Vec<crate::config::preferences::ScriptOverride>,
 
@@ -425,6 +450,75 @@ pub struct App {
     developer_panel_visible: bool,
 }
 
+/// Open files, active file and theme, compared before and after each message
+/// to raise `pinel.on` events.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct EventSnapshot {
+    /// Files open in editor tabs.
+    pub files: Vec<PathBuf>,
+    /// File in the active tab.
+    pub active: Option<PathBuf>,
+    /// Active theme name.
+    pub theme: String,
+}
+
+/// Events implied by going from `before` to `after`: files closed, then
+/// opened, then a change of active tab and of theme.
+pub(crate) fn diff_events(
+    before: &EventSnapshot,
+    after: &EventSnapshot,
+) -> Vec<(&'static str, scripting::EventPayload)> {
+    use scripting::EventPayload;
+    let mut events = Vec::new();
+    for path in before.files.iter().filter(|p| !after.files.contains(p)) {
+        events.push(("buffer_close", EventPayload::buffer(path)));
+    }
+    for path in after.files.iter().filter(|p| !before.files.contains(p)) {
+        events.push(("buffer_open", EventPayload::buffer(path)));
+    }
+    if before.active != after.active {
+        let payload =
+            after.active.as_deref().map(EventPayload::buffer).unwrap_or(EventPayload::None);
+        events.push(("tab_changed", payload));
+    }
+    if before.theme != after.theme {
+        events.push((
+            "theme_changed",
+            EventPayload::Theme {
+                name: after.theme.clone(),
+            },
+        ));
+    }
+    events
+}
+
+/// A Lua runtime and whose script it runs.
+pub(crate) struct ScriptHost {
+    /// `init.lua`, or the plugin's name; prefixes problems it causes.
+    pub label: String,
+    /// The runtime, kept for the session.
+    pub runtime: scripting::ScriptRuntime,
+}
+
+/// Something a script asked for that needs the app's update loop.
+#[derive(Debug)]
+pub(crate) enum ScriptAction {
+    /// Run a command by name (`pinel.commands.run`).
+    Run(String),
+    /// Handle a message (editor edits, opening a file).
+    Send(Message),
+}
+
+/// The editor message that puts `text` in place of the selection: a paste,
+/// or a delete when `text` is empty.
+fn paste_or_delete(text: String) -> EditorMessage {
+    if text.is_empty() {
+        EditorMessage::DeleteSelection
+    } else {
+        EditorMessage::Paste(text)
+    }
+}
+
 /// How many `pinel.commands.run` calls one user action (a key press, a
 /// palette pick, loading `init.lua`) may make in a row.
 const SCRIPT_RUN_BUDGET: u32 = 64;
@@ -459,6 +553,7 @@ pub(crate) fn config_problems_message(problems: &[String]) -> Option<String> {
 impl Default for App {
     fn default() -> Self {
         let editor_preferences = prefs::load_preferences();
+        set_appearance(&editor_preferences);
 
         let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
@@ -635,9 +730,14 @@ impl Default for App {
             theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
             last_theme_problem: None,
             system_appearance: None,
-            script_runtime: None,
-            pending_script_runs: Vec::new(),
+            script_hosts: Vec::new(),
+            keymap_targets: Vec::new(),
+            plugin_listing: Vec::new(),
+            pending_script_actions: Vec::new(),
             script_run_budget: SCRIPT_RUN_BUDGET,
+            script_run_budget_reset_at: Instant::now(),
+            pending_events: Vec::new(),
+            last_event_snapshot: None,
             script_option_overrides: Vec::new(),
 
             wakatime: wakatime::load(),
@@ -730,7 +830,7 @@ impl App {
         for tab in &mut self.tabs {
             if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
                 code_editor.set_font(font);
-                apply_code_metrics(code_editor, size);
+                apply_code_metrics(code_editor, size, self.editor_preferences.code_line_height);
             }
         }
         if let Some(terminal) = &mut self.terminal_pane {
@@ -761,7 +861,7 @@ impl App {
 
     pub(super) fn configured_code_editor(&self, content: &str, syntax: &str) -> CodeEditor {
         let mut editor = iced_code_editor::CodeEditor::new(content, syntax);
-        editor.set_theme(theme().editor_style);
+        apply_editor_theme(&mut editor, &theme());
         editor.set_font(self.editor_preferences.code_font());
 
         editor.set_search_replace_enabled(false);
@@ -770,7 +870,11 @@ impl App {
         editor.set_command_palette_enabled(false);
         editor.set_line_numbers_enabled(true);
         editor.set_wrap_enabled(false);
-        apply_code_metrics(&mut editor, self.editor_preferences.editor_font_size);
+        apply_code_metrics(
+            &mut editor,
+            self.editor_preferences.editor_font_size,
+            self.editor_preferences.code_line_height,
+        );
 
         // iced-code-editor builtin indentation
         let indent_style = if self.editor_preferences.use_spaces {
@@ -847,7 +951,7 @@ impl App {
     /// applies the commands it queued. Returns problems to show the user.
     pub(super) fn run_init_script(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
-        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        self.reset_script_run_budget();
         let startup_script = scripting::load_startup_script(&self.editor_preferences);
         // Only the unstable-comet developer log reads these.
         #[cfg(not(feature = "unstable-comet"))]
@@ -874,50 +978,166 @@ impl App {
             }
         }
 
-        if let Some(error) = &startup_script.error {
-            problems.push(error.clone());
+        // Then every enabled plugin, each in its own sandboxed runtime.
+        use crate::config::plugins::{self, PluginStatus};
+        let mut loads = vec![("init.lua".to_string(), startup_script)];
+        let settings = plugins::load_plugin_settings();
+        let mut listing = Vec::new();
+        for info in plugins::discover_plugins() {
+            let status =
+                plugins::plugin_status(&info, &settings, crate::features::updater::CURRENT_VERSION);
+            if status == PluginStatus::Enabled {
+                let load = scripting::load_plugin(
+                    &info.dir,
+                    &info.id,
+                    &info.permissions,
+                    &self.editor_preferences,
+                );
+                loads.push((info.name.clone(), load));
+            } else if let PluginStatus::NeedsApproval(missing) = &status {
+                let names: Vec<&str> = missing.iter().map(scripting::Permission::name).collect();
+                problems.push(format!(
+                    "{}: not loaded; it now asks for {} (approve it in Settings › Plugins)",
+                    info.name,
+                    names.join(", ")
+                ));
+            }
+            listing.push((info, status));
         }
+        self.plugin_listing = listing;
 
-        for command in startup_script.commands {
-            #[cfg(feature = "unstable-comet")]
-            self.push_developer_log(format!("startup lua command: {:?}", command));
-            if let Err(err) = self.apply_editor_command(command) {
-                problems.push(format!("init.lua: {err}"));
+        self.script_hosts.clear();
+        for (label, load) in loads {
+            if let Some(error) = &load.error {
+                problems.push(error.clone());
+            }
+            for command in load.commands {
+                #[cfg(feature = "unstable-comet")]
+                self.push_developer_log(format!("startup lua command: {:?}", command));
+                if let Err(err) = self.apply_editor_command(command) {
+                    problems.push(format!("{label}: {err}"));
+                }
+            }
+            if let Some(runtime) = load.runtime {
+                self.script_hosts.push(ScriptHost { label, runtime });
             }
         }
-
-        self.script_runtime = startup_script.runtime;
-        let user_commands = self
-            .script_runtime
-            .as_ref()
-            .map(scripting::ScriptRuntime::user_commands)
-            .unwrap_or_default()
-            .into_iter()
-            .map(
-                |(name, description)| crate::features::command_palette::Command {
-                    name,
-                    description,
-                },
-            )
-            .collect();
-        self.command_palette.set_user_commands(user_commands);
-        scripting::keymap::publish(
-            self.script_runtime
-                .as_ref()
-                .map(scripting::ScriptRuntime::user_keymap)
-                .unwrap_or_default(),
-        );
+        self.publish_script_registrations();
         problems
+    }
+
+    /// Re-reads the plugins folder for Settings, without loading anything.
+    pub(super) fn refresh_plugin_listing(&mut self) {
+        use crate::config::plugins;
+        let settings = plugins::load_plugin_settings();
+        self.plugin_listing = plugins::discover_plugins()
+            .into_iter()
+            .map(|info| {
+                let status = plugins::plugin_status(
+                    &info,
+                    &settings,
+                    crate::features::updater::CURRENT_VERSION,
+                );
+                (info, status)
+            })
+            .collect();
+    }
+
+    /// Enables plugin `id` (approving the permissions it asks for) or
+    /// disables it, then reloads config so the change applies now.
+    pub(super) fn toggle_plugin(&mut self, id: &str) -> iced::Task<Message> {
+        use crate::config::plugins::{self, PluginStatus};
+        self.refresh_plugin_listing();
+        let Some((info, status)) =
+            self.plugin_listing.iter().find(|(info, _)| info.id == id).cloned()
+        else {
+            return iced::Task::none();
+        };
+        let mut settings = plugins::load_plugin_settings();
+        let enabling = !matches!(status, PluginStatus::Enabled);
+        if enabling {
+            settings.enable(&info);
+        } else {
+            settings.disable(id);
+        }
+        if let Err(err) = plugins::save_plugin_settings(&settings) {
+            self.notification = Some(Notification::error(format!(
+                "couldn't save plugins.json: {err}"
+            )));
+            return iced::Task::none();
+        }
+        let task = self.reload_config();
+        if self.notification.as_ref().is_some_and(|n| n.kind == NotificationKind::Success) {
+            let verb = if enabling {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            self.notification = Some(Notification::success(format!("{} {verb}", info.name)));
+        }
+        task
+    }
+
+    /// Gives the command palette and keyboard every command and keymap the
+    /// script hosts registered.
+    fn publish_script_registrations(&mut self) {
+        let mut commands = Vec::new();
+        let mut keymap = scripting::keymap::UserKeymap::default();
+        self.keymap_targets.clear();
+        for (host_index, host) in self.script_hosts.iter().enumerate() {
+            commands.extend(
+                host.runtime.user_commands().into_iter().map(|(name, description)| {
+                    crate::features::command_palette::Command { name, description }
+                }),
+            );
+            let host_keymap = host.runtime.user_keymap();
+            for (chord, local) in host_keymap.bindings {
+                keymap.bindings.push((chord, self.keymap_targets.len()));
+                self.keymap_targets.push((host_index, local));
+            }
+            for chord in host_keymap.disabled {
+                if !keymap.disabled.contains(&chord) {
+                    keymap.disabled.push(chord);
+                }
+            }
+        }
+        self.command_palette.set_user_commands(commands);
+        scripting::keymap::publish(keymap);
     }
 
     /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
     /// function whose queued commands are then applied.
     pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
-        self.script_run_budget = SCRIPT_RUN_BUDGET;
-        let Some(runtime) = &self.script_runtime else {
+        self.reset_script_run_budget();
+        self.refresh_script_buffer();
+        let Some(&(host, local)) = self.keymap_targets.get(index) else {
             return iced::Task::none();
         };
-        match runtime.run_binding(index) {
+        let Some(host) = self.script_hosts.get(host) else {
+            return iced::Task::none();
+        };
+        let outcome = host.runtime.run_binding(local);
+        self.finish_script_action(outcome)
+    }
+
+    /// Runs what clicking status bar item `id` of script host `host` does.
+    pub(super) fn click_status_item(&mut self, host: usize, id: u64) -> iced::Task<Message> {
+        self.reset_script_run_budget();
+        self.refresh_script_buffer();
+        let Some(host) = self.script_hosts.get(host) else {
+            return iced::Task::none();
+        };
+        let outcome = host.runtime.click_status_item(id);
+        self.finish_script_action(outcome)
+    }
+
+    /// Carries out the result of a keymap binding or status item click:
+    /// run the named command, or apply what the Lua function queued.
+    fn finish_script_action(
+        &mut self,
+        outcome: Result<scripting::BindingOutcome, String>,
+    ) -> iced::Task<Message> {
+        match outcome {
             Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
             Ok(scripting::BindingOutcome::Ran) => {
                 self.apply_queued_script_commands();
@@ -934,16 +1154,20 @@ impl App {
 
     /// Runs the command registered as `name` with `pinel.commands.register`.
     pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
-        let Some(runtime) = &self.script_runtime else {
-            return iced::Task::none();
-        };
-        match runtime.run_user_command(name) {
-            Ok(true) => {
+        self.refresh_script_buffer();
+        // The first host that registered `name` runs it.
+        let result = self
+            .script_hosts
+            .iter()
+            .map(|host| host.runtime.run_user_command(name))
+            .find(|result| !matches!(result, Ok(false)));
+        match result {
+            Some(Ok(_)) => {
                 self.apply_queued_script_commands();
                 self.take_script_tasks()
             },
-            Ok(false) => iced::Task::none(),
-            Err(err) => {
+            None => iced::Task::none(),
+            Some(Err(err)) => {
                 self.apply_queued_script_commands();
                 self.notification = Some(Notification::error(err));
                 iced::Task::none()
@@ -951,13 +1175,144 @@ impl App {
         }
     }
 
+    /// `Ok` if an editor tab is active, for `pinel.buffer` edits.
+    fn require_active_editor(&self) -> Result<(), String> {
+        match self.active_tab.and_then(|i| self.tabs.get(i)) {
+            Some(Tab {
+                kind: TabKind::Editor { .. },
+                ..
+            }) => Ok(()),
+            _ => Err("no file is open in the editor".to_string()),
+        }
+    }
+
+    /// Queues `message` for the active editor, going through the same path
+    /// as typing so undo, autosave and LSP all see it.
+    fn send_to_editor(&mut self, message: EditorMessage) {
+        self.pending_script_actions
+            .push(ScriptAction::Send(Message::CodeEditorEvent(message)));
+    }
+
+    /// Gives the script runtime the active editor's text, cursor and
+    /// selection before Lua runs, for `pinel.buffer.current()`.
+    pub(super) fn refresh_script_buffer(&self) {
+        if self.script_hosts.is_empty() {
+            return;
+        }
+        let snapshot = self.active_tab.and_then(|i| self.tabs.get(i)).and_then(|tab| {
+            let TabKind::Editor { code_editor, .. } = &tab.kind else {
+                return None;
+            };
+            let (line, column) = code_editor.cursor_position();
+            Some(scripting::BufferSnapshot {
+                path: tab.path.is_absolute().then(|| tab.path.clone()),
+                name: tab.name.clone(),
+                language: tab
+                    .path
+                    .extension()
+                    .map(|e| e.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                text: code_editor.content(),
+                line: line + 1,
+                column: column + 1,
+                selection: code_editor.selected_text().unwrap_or_default(),
+            })
+        });
+        for host in &self.script_hosts {
+            host.runtime.set_buffer(snapshot.clone());
+        }
+    }
+
+    /// Whether `init.lua` registered any `pinel.on` handler.
+    pub(super) fn has_event_handlers(&self) -> bool {
+        self.script_hosts.iter().any(|host| host.runtime.has_handlers())
+    }
+
+    /// The state `pinel.on` events are worked out from.
+    pub(super) fn event_snapshot(&self) -> EventSnapshot {
+        EventSnapshot {
+            files: self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.kind, TabKind::Editor { .. }) && tab.path.is_absolute())
+                .map(|tab| tab.path.clone())
+                .collect(),
+            active: self
+                .active_tab
+                .and_then(|idx| self.tabs.get(idx))
+                .filter(|tab| tab.path.is_absolute())
+                .map(|tab| tab.path.clone()),
+            theme: self.active_theme_name.clone(),
+        }
+    }
+
+    /// Queues an event for `pinel.on` handlers, if any are listening.
+    pub(super) fn queue_event(&mut self, event: &'static str, payload: scripting::EventPayload) {
+        if self.has_event_handlers() {
+            self.pending_events.push((event, payload));
+        }
+    }
+
+    /// Works out events since the last call and sends them to `pinel.on`
+    /// handlers. Handlers can change things too (open a file, switch theme),
+    /// so this repeats until nothing new happens, up to a few rounds.
+    pub(super) fn raise_script_events(&mut self) -> iced::Task<Message> {
+        const MAX_ROUNDS: usize = 8;
+        if !self.has_event_handlers() {
+            self.last_event_snapshot = None;
+            self.pending_events.clear();
+            return iced::Task::none();
+        }
+        let mut tasks = Vec::new();
+        for _ in 0..MAX_ROUNDS {
+            let now = self.event_snapshot();
+            // No baseline yet (handlers just registered): start from here.
+            let before =
+                self.last_event_snapshot.replace(now.clone()).unwrap_or_else(|| now.clone());
+            for (event, payload) in diff_events(&before, &now) {
+                self.queue_event(event, payload);
+            }
+            if self.pending_events.is_empty() {
+                break;
+            }
+            tasks.push(self.emit_pending_events());
+        }
+        iced::Task::batch(tasks)
+    }
+
+    /// Sends queued events to their handlers, applies what the handlers
+    /// asked for, and shows handler errors.
+    pub(super) fn emit_pending_events(&mut self) -> iced::Task<Message> {
+        if self.pending_events.is_empty() {
+            return iced::Task::none();
+        }
+        let events = std::mem::take(&mut self.pending_events);
+        self.refresh_script_buffer();
+        let mut errors = Vec::new();
+        for host in &self.script_hosts {
+            for (event, payload) in &events {
+                errors.extend(host.runtime.emit(event, payload));
+            }
+        }
+        self.apply_queued_script_commands();
+        if let Some(message) = config_problems_message(&errors) {
+            self.notification = Some(Notification::error(message));
+        }
+        self.take_script_tasks()
+    }
+
     /// Runs the commands `pinel.commands.run` queued, returning their tasks.
     pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
         let mut tasks = Vec::new();
         // Running one can queue more; the run budget bounds this.
-        while !self.pending_script_runs.is_empty() {
-            for name in std::mem::take(&mut self.pending_script_runs) {
-                tasks.push(self.execute_palette_command(&name));
+        while !self.pending_script_actions.is_empty() {
+            for action in std::mem::take(&mut self.pending_script_actions) {
+                tasks.push(match action {
+                    ScriptAction::Run(name) => self.execute_palette_command(&name),
+                    // Straight to the handler, not `update`, so event handlers
+                    // aren't re-entered; `update` raises events afterwards.
+                    ScriptAction::Send(message) => self.update_message(message),
+                });
             }
         }
         iced::Task::batch(tasks)
@@ -966,19 +1321,22 @@ impl App {
     /// Resets the `pinel.commands.run` budget at the start of a user action.
     pub(super) fn reset_script_run_budget(&mut self) {
         self.script_run_budget = SCRIPT_RUN_BUDGET;
+        self.script_run_budget_reset_at = Instant::now();
     }
 
     /// Applies commands Lua queued since the last call, reporting problems.
     pub(super) fn apply_queued_script_commands(&mut self) {
-        let commands = self
-            .script_runtime
-            .as_ref()
-            .map(scripting::ScriptRuntime::take_commands)
-            .unwrap_or_default();
+        let queued: Vec<(String, Vec<scripting::EditorCommand>)> = self
+            .script_hosts
+            .iter()
+            .map(|host| (host.label.clone(), host.runtime.take_commands()))
+            .collect();
         let mut problems = Vec::new();
-        for command in commands {
-            if let Err(err) = self.apply_editor_command(command) {
-                problems.push(err);
+        for (label, commands) in queued {
+            for command in commands {
+                if let Err(err) = self.apply_editor_command(command) {
+                    problems.push(format!("{label}: {err}"));
+                }
             }
         }
         if let Some(message) = config_problems_message(&problems) {
@@ -1003,10 +1361,11 @@ impl App {
     /// Updates whatever depends on option `name` after it changed: open
     /// editors, the terminal, or the active theme.
     pub(super) fn apply_option_change(&mut self, name: &str) {
+        set_appearance(&self.editor_preferences);
         match name {
-            "font_size" | "terminal_font_size" | "medium_code_font" => {
-                self.apply_typography_to_tabs()
-            },
+            "sidebar_width" => self.sidebar_width = self.editor_preferences.sidebar_width,
+            "font_size" | "terminal_font_size" | "medium_code_font" | "code_font_family"
+            | "code_line_height" => self.apply_typography_to_tabs(),
             "tab_size" | "use_spaces" => self.apply_indent_style_to_tabs(),
             "auto_indent" => self.apply_auto_indent_to_tabs(),
             "show_whitespace" => self.apply_show_whitespace_to_tabs(),
@@ -1096,11 +1455,11 @@ impl App {
     }
 
     pub(super) fn apply_editor_theme_to_tabs(&mut self) {
-        let editor_style = theme().editor_style;
+        let colors = theme().clone();
 
         for tab in &mut self.tabs {
             if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
-                code_editor.set_theme(editor_style);
+                apply_editor_theme(code_editor, &colors);
             }
         }
     }
@@ -1470,13 +1829,47 @@ impl App {
                 self.set_active_panel_width(width);
             },
             EditorCommand::RunCommand(name) => {
+                if self.script_run_budget_reset_at.elapsed() >= Duration::from_secs(1) {
+                    self.reset_script_run_budget();
+                }
                 if self.script_run_budget == 0 {
                     return Err(format!(
                         "pinel.commands.run(\"{name}\"): stopped after {SCRIPT_RUN_BUDGET} runs in a row; does a command run itself?"
                     ));
                 }
                 self.script_run_budget -= 1;
-                self.pending_script_runs.push(name);
+                self.pending_script_actions.push(ScriptAction::Run(name));
+            },
+            EditorCommand::InsertText { text, at } => {
+                self.require_active_editor()?;
+                if let Some((line, column)) = at {
+                    self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+                }
+                self.send_to_editor(paste_or_delete(text));
+            },
+            EditorCommand::ReplaceAllText(text) => {
+                self.require_active_editor()?;
+                self.send_to_editor(EditorMessage::SelectAll);
+                self.send_to_editor(paste_or_delete(text));
+            },
+            EditorCommand::GotoPosition { line, column } => {
+                self.require_active_editor()?;
+                self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+            },
+            EditorCommand::Notify { message, level } => {
+                self.notification = Some(match level {
+                    scripting::NotifyLevel::Info => Notification::info(message),
+                    scripting::NotifyLevel::Success => Notification::success(message),
+                    scripting::NotifyLevel::Error => Notification::error(message),
+                });
+            },
+            EditorCommand::OpenPath(path) => {
+                // Relative paths are relative to the open folder.
+                let path = match (&self.file_tree, path.is_relative()) {
+                    (Some(tree), true) => tree.root.join(path),
+                    _ => path,
+                };
+                self.pending_script_actions.push(ScriptAction::Send(Message::FileClicked(path)));
             },
             EditorCommand::SetOption { name, value } => {
                 let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)
@@ -1522,6 +1915,56 @@ mod tests {
         let message = config_problems_message(&problems).unwrap_or_default();
         assert_eq!(message.lines().count(), 6);
         assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    fn snapshot(files: &[&str], active: Option<&str>, theme: &str) -> EventSnapshot {
+        EventSnapshot {
+            files: files.iter().map(PathBuf::from).collect(),
+            active: active.map(PathBuf::from),
+            theme: theme.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_diff_events_open_close_and_switch() {
+        let before = snapshot(&["/p/a.rs", "/p/b.rs"], Some("/p/a.rs"), "Nord");
+        let after = snapshot(&["/p/b.rs", "/p/c.md"], Some("/p/c.md"), "Nord");
+        let events: Vec<&str> = diff_events(&before, &after).into_iter().map(|(e, _)| e).collect();
+        assert_eq!(events, vec!["buffer_close", "buffer_open", "tab_changed"]);
+    }
+
+    #[test]
+    fn test_diff_events_payloads() {
+        let before = snapshot(&[], None, "Nord");
+        let after = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Ayu Dark");
+        let events = diff_events(&before, &after);
+        assert_eq!(
+            events[0].1,
+            scripting::EventPayload::buffer(std::path::Path::new("/p/a.rs"))
+        );
+        assert_eq!(
+            events[2],
+            (
+                "theme_changed",
+                scripting::EventPayload::Theme {
+                    name: "Ayu Dark".to_string()
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn test_diff_events_closing_last_tab_reports_no_active_file() {
+        let before = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Nord");
+        let after = snapshot(&[], None, "Nord");
+        let events = diff_events(&before, &after);
+        assert_eq!(events[1], ("tab_changed", scripting::EventPayload::None));
+    }
+
+    #[test]
+    fn test_diff_events_nothing_changed() {
+        let s = snapshot(&["/p/a.rs"], Some("/p/a.rs"), "Nord");
+        assert!(diff_events(&s, &s).is_empty());
     }
 
     #[test]

@@ -968,6 +968,54 @@ mod tests {
     }
 
     #[test]
+    fn test_set_syntax_theme_recolors_cached_lines_and_resets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use syntect::highlighting::{Color as SynColor, StyleModifier, Theme, ThemeItem};
+        let set = SyntaxSet::load_defaults_newlines();
+        let syntax = set.find_syntax_by_extension("rs").ok_or("missing Rust grammar")?;
+        let mut editor = CodeEditor::new("/* comment\nstill comment */", "rs");
+        for color in [
+            SynColor {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            SynColor {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255,
+            },
+        ] {
+            let theme = Theme {
+                scopes: vec![ThemeItem {
+                    scope: "comment".parse()?,
+                    style: StyleModifier {
+                        foreground: Some(color),
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            };
+            editor.set_syntax_theme(Some(theme));
+            assert!(editor.highlight_cache.borrow().is_none());
+            let theme = editor.syntax_theme().ok_or("theme not stored")?;
+            // Use the same selected theme and cache path as canvas rendering.
+            let spans = editor.highlighted_line_cached(1, syntax, theme, &set);
+            assert_eq!(
+                spans.first().map(|(c, _)| *c),
+                Some(Color::from_rgb8(color.r, color.g, color.b))
+            );
+            assert!(editor.highlight_cache.borrow().is_some());
+        }
+        editor.set_syntax_theme(None);
+        assert!(editor.syntax_theme().is_none());
+        assert!(editor.highlight_cache.borrow().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn test_highlighted_line_cached_handles_multiline_comments() {
         let syntax_set = SyntaxSet::load_defaults_newlines();
         let syntax = syntax_set

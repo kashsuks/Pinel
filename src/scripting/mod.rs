@@ -12,6 +12,10 @@ use mlua::{HookTriggers, Lua, LuaOptions, Result as LuaResult, StdLib, Value, Vm
 use crate::config::preferences::OptionValue;
 
 pub mod keymap;
+pub mod stubs;
+
+#[cfg(test)]
+mod documentation_tests;
 
 use keymap::{KeyChord, UserKeymap};
 
@@ -25,11 +29,17 @@ pub const RESTRICTED_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
 /// A readable message for a Lua error: Lua's own `file:line: message`
 /// without mlua's "syntax error:" / "runtime error:" prefix or traceback.
 pub fn lua_error_message(err: &mlua::Error) -> String {
-    match err {
+    let message = match err {
         mlua::Error::SyntaxError { message, .. } => message.clone(),
         mlua::Error::RuntimeError(message) => message.clone(),
-        mlua::Error::CallbackError { cause, .. } => lua_error_message(cause),
+        mlua::Error::CallbackError { cause, .. } => return lua_error_message(cause),
         other => other.to_string(),
+    };
+    // Errors from Lua functions called from Rust carry a traceback; the first
+    // line already says where it went wrong.
+    match message.split_once("\nstack traceback:") {
+        Some((first, _)) => first.to_string(),
+        None => message,
     }
 }
 
@@ -54,6 +64,7 @@ pub fn restricted_lua() -> LuaResult<Lua> {
 
     const STEP: u32 = 10_000;
     let executed = Arc::new(AtomicU64::new(0));
+    lua.set_app_data(InstructionBudget(Arc::clone(&executed)));
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(STEP),
         move |_, _| {
@@ -67,6 +78,160 @@ pub fn restricted_lua() -> LuaResult<Lua> {
     );
 
     Ok(lua)
+}
+
+/// Instructions run so far in a [`restricted_lua`] engine.
+struct InstructionBudget(Arc<AtomicU64>);
+
+/// Gives a [`restricted_lua`] engine its full instruction budget again, so
+/// the cap applies to each call rather than the engine's whole life. Does
+/// nothing for other engines.
+pub fn reset_instruction_budget(lua: &Lua) {
+    if let Some(budget) = lua.app_data_ref::<InstructionBudget>() {
+        budget.0.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Something a plugin may be allowed to do beyond the `pinel` API. Plugins
+/// list what they need in `plugin.toml`, and the user approves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Permission {
+    /// Read and write files: `pinel.fs`.
+    Fs,
+    /// Run programs: `pinel.shell`.
+    Shell,
+    /// Reserved for a future network API; grants nothing yet.
+    Network,
+}
+
+impl Permission {
+    /// Every permission.
+    pub const ALL: [Permission; 3] = [Permission::Fs, Permission::Shell, Permission::Network];
+
+    /// Parses a manifest name: `fs`, `shell` or `network`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// Name used in `plugin.toml`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Permission::Fs => "fs",
+            Permission::Shell => "shell",
+            Permission::Network => "network",
+        }
+    }
+
+    /// What granting it allows, for the approval prompt.
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Permission::Fs => "read and write any file you can",
+            Permission::Shell => "run programs on your computer",
+            Permission::Network => "use the network (not available yet)",
+        }
+    }
+}
+
+/// How long `pinel.shell.run` waits for a program before stopping it.
+const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Installs `pinel.fs` (with [`Permission::Fs`]) and `pinel.shell` (with
+/// [`Permission::Shell`]). Without them those tables don't exist at all.
+fn install_permissions(lua: &Lua, permissions: &[Permission]) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+
+    if permissions.contains(&Permission::Fs) {
+        let fs_table = lua.create_table()?;
+        fs_table.set(
+            "read",
+            lua.create_function(|lua, path: String| {
+                fs::read_to_string(&path)
+                    .map_err(|e| located_error(lua, format!("fs.read {path}: {e}")))
+            })?,
+        )?;
+        fs_table.set(
+            "write",
+            lua.create_function(|lua, (path, text): (String, String)| {
+                fs::write(&path, text)
+                    .map_err(|e| located_error(lua, format!("fs.write {path}: {e}")))
+            })?,
+        )?;
+        fs_table.set(
+            "exists",
+            lua.create_function(|_, path: String| Ok(std::path::Path::new(&path).exists()))?,
+        )?;
+        fs_table.set(
+            "list",
+            lua.create_function(|lua, path: String| {
+                let entries = fs::read_dir(&path)
+                    .map_err(|e| located_error(lua, format!("fs.list {path}: {e}")))?;
+                let mut names: Vec<String> = entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                Ok(names)
+            })?,
+        )?;
+        pinel.set("fs", fs_table)?;
+    }
+
+    if permissions.contains(&Permission::Shell) {
+        let shell = lua.create_table()?;
+        shell.set(
+            "run",
+            lua.create_function(|lua, (program, args): (String, Option<Vec<String>>)| {
+                let output =
+                    run_with_timeout(&program, &args.unwrap_or_default(), SHELL_TIMEOUT)
+                        .map_err(|e| located_error(lua, format!("shell.run {program}: {e}")))?;
+                let result = lua.create_table()?;
+                result.set("status", output.status.code())?;
+                result.set(
+                    "stdout",
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                )?;
+                result.set(
+                    "stderr",
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                )?;
+                Ok(result)
+            })?,
+        )?;
+        pinel.set("shell", shell)?;
+    }
+
+    Ok(())
+}
+
+/// Runs `program` with `args` (no shell, so nothing in them is
+/// interpreted), stopping it after `timeout`.
+fn run_with_timeout(
+    program: &str,
+    args: &[String],
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let started = std::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            return child.wait_with_output();
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("stopped after {}s", timeout.as_secs()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// Something `init.lua` asked the editor to do. Lua calls queue these and
@@ -87,7 +252,94 @@ pub enum EditorCommand {
     },
     /// `pinel.commands.run(name)`: a built-in or registered command.
     RunCommand(String),
+    /// Insert text in the active editor, replacing its selection, after
+    /// moving the cursor to `at` (1-based line, column) if given.
+    InsertText {
+        text: String,
+        at: Option<(usize, usize)>,
+    },
+    /// Replace the whole text of the active editor.
+    ReplaceAllText(String),
+    /// Move the cursor in the active editor (1-based line, column).
+    GotoPosition {
+        line: usize,
+        column: usize,
+    },
+    /// Open a file in a tab.
+    OpenPath(PathBuf),
+    /// `pinel.ui.notify`: show a toast.
+    Notify {
+        message: String,
+        level: NotifyLevel,
+    },
 }
+
+/// How a `pinel.ui.notify` toast looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyLevel {
+    /// Neutral information.
+    Info,
+    /// Something worked.
+    Success,
+    /// Something went wrong.
+    Error,
+}
+
+/// Which end of the status bar an item sits at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusAlign {
+    Left,
+    Right,
+}
+
+/// A status bar item a script added, as the status bar draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusItemView {
+    /// Identifies the item when it's clicked.
+    pub id: u64,
+    pub text: String,
+    pub align: StatusAlign,
+    /// Whether clicking runs something.
+    pub clickable: bool,
+}
+
+/// A status bar item and what clicking it does.
+struct StatusItem {
+    id: u64,
+    text: String,
+    align: StatusAlign,
+    on_click: Option<BindingAction>,
+}
+
+#[derive(Default)]
+struct StatusState {
+    next_id: u64,
+    items: Vec<StatusItem>,
+}
+
+type SharedStatus = Arc<Mutex<StatusState>>;
+
+/// The active editor as `pinel.buffer.current()` sees it. Lines and
+/// columns are 1-based, like in the status bar.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BufferSnapshot {
+    /// File path, or `None` for an unsaved new file.
+    pub path: Option<PathBuf>,
+    /// Name shown on the tab.
+    pub name: String,
+    /// File extension, e.g. `rs`, or empty.
+    pub language: String,
+    /// Whole text.
+    pub text: String,
+    /// Cursor line.
+    pub line: usize,
+    /// Cursor column.
+    pub column: usize,
+    /// Selected text, or empty.
+    pub selection: String,
+}
+
+type SharedBuffer = Arc<Mutex<Option<BufferSnapshot>>>;
 
 /// The result of loading `init.lua` at startup or on reload.
 #[derive(Debug)]
@@ -134,6 +386,76 @@ struct UserCommand {
 
 type SharedCommands = Arc<Mutex<Vec<UserCommand>>>;
 
+/// Event handlers registered with `pinel.on`, in registration order.
+type SharedHandlers = Arc<Mutex<Vec<(String, mlua::RegistryKey)>>>;
+
+/// Events `pinel.on` accepts.
+pub const EVENTS: &[&str] = &[
+    "buffer_open",
+    "buffer_save",
+    "buffer_close",
+    "tab_changed",
+    "theme_changed",
+    "startup_done",
+];
+
+/// What an event handler is told about the event.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EventPayload {
+    /// No details (`startup_done`, or `tab_changed` to no tab).
+    None,
+    /// A file in an editor tab.
+    Buffer {
+        /// Absolute path.
+        path: PathBuf,
+        /// File name shown on the tab.
+        name: String,
+        /// File extension, e.g. `rs`, or empty.
+        language: String,
+    },
+    /// The active theme.
+    Theme {
+        /// Theme name.
+        name: String,
+    },
+}
+
+impl EventPayload {
+    /// The payload for the file at `path`.
+    pub fn buffer(path: &std::path::Path) -> Self {
+        EventPayload::Buffer {
+            path: path.to_path_buf(),
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            language: path
+                .extension()
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn to_lua(&self, lua: &Lua) -> LuaResult<Value> {
+        match self {
+            EventPayload::None => Ok(Value::Nil),
+            EventPayload::Buffer {
+                path,
+                name,
+                language,
+            } => {
+                let t = lua.create_table()?;
+                t.set("path", path.to_string_lossy().into_owned())?;
+                t.set("name", name.as_str())?;
+                t.set("language", language.as_str())?;
+                Ok(Value::Table(t))
+            },
+            EventPayload::Theme { name } => {
+                let t = lua.create_table()?;
+                t.set("name", name.as_str())?;
+                Ok(Value::Table(t))
+            },
+        }
+    }
+}
+
 /// What running a keymap binding asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingOutcome {
@@ -158,6 +480,9 @@ pub struct ScriptRuntime {
     options: OptionSnapshot,
     keymap: SharedKeymap,
     commands: SharedCommands,
+    handlers: SharedHandlers,
+    buffer: SharedBuffer,
+    status: SharedStatus,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -169,20 +494,123 @@ impl std::fmt::Debug for ScriptRuntime {
 impl ScriptRuntime {
     /// A fresh runtime with the `pinel` API installed.
     pub fn new() -> Result<Self, String> {
-        let lua = Lua::new();
+        Self::with_lua(Lua::new())
+    }
+
+    /// A runtime for a third-party plugin: the `pinel` API on a
+    /// [`restricted_lua`] engine (no `os`, `io`, `require` or `load`; memory
+    /// and per-call instruction limits), plus only the APIs `permissions`
+    /// grant.
+    pub fn sandboxed(permissions: &[Permission]) -> Result<Self, String> {
+        let lua = restricted_lua().map_err(|e| lua_error_message(&e))?;
+        let runtime = Self::with_lua(lua)?;
+        install_permissions(&runtime.lua, permissions).map_err(|e| lua_error_message(&e))?;
+        Ok(runtime)
+    }
+
+    fn with_lua(lua: Lua) -> Result<Self, String> {
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
         let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
+        let handlers: SharedHandlers = Arc::new(Mutex::new(Vec::new()));
+        let buffer: SharedBuffer = Arc::new(Mutex::new(None));
         install_api(&lua, &queue, &options, &keymap, &commands)
             .map_err(|e| lua_error_message(&e))?;
+        install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
+        install_buffer(&lua, &queue, &buffer).map_err(|e| lua_error_message(&e))?;
+        let status: SharedStatus = Arc::new(Mutex::new(StatusState::default()));
+        install_ui_extras(&lua, &queue, &status, &commands).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
             options,
             keymap,
             commands,
+            handlers,
+            buffer,
+            status,
         })
+    }
+
+    /// Status bar items scripts added, in the order they were added.
+    pub fn status_items(&self) -> Vec<StatusItemView> {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .items
+            .iter()
+            .map(|item| StatusItemView {
+                id: item.id,
+                text: item.text.clone(),
+                align: item.align,
+                clickable: item.on_click.is_some(),
+            })
+            .collect()
+    }
+
+    /// Runs what clicking status item `id` does, like a keymap binding.
+    pub fn click_status_item(&self, id: u64) -> Result<BindingOutcome, String> {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(item) = status.items.iter().find(|item| item.id == id) else {
+            return Err("that status bar item was removed".to_string());
+        };
+        match &item.on_click {
+            None => Err("that status bar item does nothing when clicked".to_string()),
+            Some(BindingAction::Command(name)) => Ok(BindingOutcome::RunCommand(name.clone())),
+            Some(BindingAction::Lua(key)) => {
+                let function: mlua::Function =
+                    self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
+                // Release the lock: the function may update this item.
+                drop(status);
+                reset_instruction_budget(&self.lua);
+                function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
+                Ok(BindingOutcome::Ran)
+            },
+        }
+    }
+
+    /// Sets the active editor `pinel.buffer.current()` returns; `None` when
+    /// no editor tab is active.
+    pub fn set_buffer(&self, snapshot: Option<BufferSnapshot>) {
+        *self.buffer.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
+    }
+
+    /// Whether any `pinel.on` handler is registered, so the app can skip
+    /// tracking events nobody listens to.
+    pub fn has_handlers(&self) -> bool {
+        !self.handlers.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    /// Calls every handler for `event` with `payload`, in registration order.
+    /// A handler that errors doesn't stop the others; its error is returned,
+    /// naming the event.
+    pub fn emit(&self, event: &str, payload: &EventPayload) -> Vec<String> {
+        let functions: Vec<mlua::Function> = {
+            let handlers = self.handlers.lock().unwrap_or_else(|e| e.into_inner());
+            handlers
+                .iter()
+                .filter(|(name, _)| name == event)
+                .filter_map(|(_, key)| self.lua.registry_value(key).ok())
+                .collect()
+        };
+        if functions.is_empty() {
+            return Vec::new();
+        }
+        let argument = match payload.to_lua(&self.lua) {
+            Ok(argument) => argument,
+            Err(err) => return vec![format!("{event}: {}", lua_error_message(&err))],
+        };
+        functions
+            .into_iter()
+            .filter_map(|function| {
+                reset_instruction_budget(&self.lua);
+                function
+                    .call::<()>(argument.clone())
+                    .err()
+                    .map(|err| format!("{} (in {event} handler)", lua_error_message(&err)))
+            })
+            .collect()
     }
 
     /// Name and description of every registered command, in order.
@@ -207,6 +635,7 @@ impl ScriptRuntime {
             self.lua.registry_value(&command.function).map_err(|e| lua_error_message(&e))?;
         // Release the lock: the command may register or list commands itself.
         drop(commands);
+        reset_instruction_budget(&self.lua);
         function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
         Ok(true)
     }
@@ -237,6 +666,7 @@ impl ScriptRuntime {
                     self.lua.registry_value(key).map_err(|e| lua_error_message(&e))?;
                 // Release the lock: the function may call pinel.keymap itself.
                 drop(state);
+                reset_instruction_budget(&self.lua);
                 function.call::<()>(()).map_err(|e| lua_error_message(&e))?;
                 Ok(BindingOutcome::Ran)
             },
@@ -252,11 +682,18 @@ impl ScriptRuntime {
 
     /// Runs `source`, naming it `chunk_name` in error messages.
     pub fn run(&self, source: &str, chunk_name: &str) -> Result<(), String> {
+        reset_instruction_budget(&self.lua);
         self.lua
             .load(source)
             .set_name(format!("={chunk_name}"))
             .exec()
             .map_err(|e| lua_error_message(&e))
+    }
+
+    /// The value of global `name` as text, for tests.
+    #[cfg(test)]
+    pub fn global_string(&self, name: &str) -> Result<String, String> {
+        self.lua.globals().get::<String>(name).map_err(|e| lua_error_message(&e))
     }
 
     /// Takes the commands queued since the last call.
@@ -534,6 +971,294 @@ fn install_commands(
     pinel.set("commands", table)
 }
 
+/// Registers `table.<name>` as a Lua function that, given a valid active
+/// editor, queues the command `make` builds; errors otherwise.
+fn editor_fn<A>(
+    lua: &Lua,
+    table: &mlua::Table,
+    name: &'static str,
+    queue: &CommandQueue,
+    buffer: &SharedBuffer,
+    make: impl Fn(&Lua, A) -> LuaResult<EditorCommand> + 'static,
+) -> LuaResult<()>
+where
+    A: mlua::FromLuaMulti,
+{
+    let queue = Arc::clone(queue);
+    let buffer = Arc::clone(buffer);
+    let f = lua.create_function(move |lua, args: A| {
+        if buffer.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return Err(located_error(
+                lua,
+                format!("{name}: no file is open in the editor"),
+            ));
+        }
+        let command = make(lua, args)?;
+        queue.lock().unwrap_or_else(|e| e.into_inner()).push(command);
+        Ok(())
+    })?;
+    table.set(name, f)
+}
+
+/// A 1-based line or column from Lua, or an error naming `what`.
+fn position(lua: &Lua, what: &str, value: i64) -> LuaResult<usize> {
+    usize::try_from(value)
+        .ok()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| located_error(lua, format!("{what} must be 1 or more, got {value}")))
+}
+
+/// Installs `pinel.buffer` (read and edit the active file) and
+/// `pinel.editor` (cursor and opening files). Edits are queued and go
+/// through the editor like typing, so undo works; they apply after the Lua
+/// function returns.
+fn install_buffer(lua: &Lua, queue: &CommandQueue, buffer: &SharedBuffer) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let buf = lua.create_table()?;
+    let editor = lua.create_table()?;
+
+    let read = Arc::clone(buffer);
+    buf.set(
+        "current",
+        lua.create_function(move |lua, ()| {
+            let snapshot = read.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(s) = snapshot else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            if let Some(path) = &s.path {
+                t.set("path", path.to_string_lossy().into_owned())?;
+            }
+            t.set("name", s.name)?;
+            t.set("language", s.language)?;
+            t.set("text", s.text)?;
+            t.set("line", s.line)?;
+            t.set("column", s.column)?;
+            t.set("selection", s.selection)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+
+    editor_fn(
+        lua,
+        &buf,
+        "insert",
+        queue,
+        buffer,
+        |lua, (text, line, column): (String, Option<i64>, Option<i64>)| {
+            let at = match (line, column) {
+                (Some(line), column) => Some((
+                    position(lua, "line", line)?,
+                    position(lua, "column", column.unwrap_or(1))?,
+                )),
+                (None, Some(_)) => {
+                    return Err(located_error(lua, "insert: a column needs a line too"))
+                },
+                (None, None) => None,
+            };
+            Ok(EditorCommand::InsertText { text, at })
+        },
+    )?;
+    editor_fn(
+        lua,
+        &buf,
+        "replace_selection",
+        queue,
+        buffer,
+        |_, text: String| Ok(EditorCommand::InsertText { text, at: None }),
+    )?;
+    editor_fn(lua, &buf, "set_text", queue, buffer, |_, text: String| {
+        Ok(EditorCommand::ReplaceAllText(text))
+    })?;
+
+    editor_fn(
+        lua,
+        &editor,
+        "set_cursor",
+        queue,
+        buffer,
+        |lua, (line, column): (i64, Option<i64>)| {
+            Ok(EditorCommand::GotoPosition {
+                line: position(lua, "line", line)?,
+                column: position(lua, "column", column.unwrap_or(1))?,
+            })
+        },
+    )?;
+
+    let read = Arc::clone(buffer);
+    editor.set(
+        "cursor",
+        lua.create_function(move |_, ()| {
+            let snapshot = read.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(snapshot.map(|s| (s.line, s.column)).unwrap_or((0, 0)))
+        })?,
+    )?;
+
+    let open_queue = Arc::clone(queue);
+    editor.set(
+        "open",
+        lua.create_function(move |lua, path: String| {
+            if path.trim().is_empty() {
+                return Err(located_error(lua, "open: the path is empty"));
+            }
+            open_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(EditorCommand::OpenPath(PathBuf::from(path)));
+            Ok(())
+        })?,
+    )?;
+
+    pinel.set("buffer", buf)?;
+    pinel.set("editor", editor)
+}
+
+/// Installs `pinel.ui.notify(message, { level = ... })` and
+/// `pinel.ui.status_item({ text, align, command | on_click })`.
+fn install_ui_extras(
+    lua: &Lua,
+    queue: &CommandQueue,
+    status: &SharedStatus,
+    commands: &SharedCommands,
+) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let ui: mlua::Table = pinel.get("ui")?;
+
+    let notify_queue = Arc::clone(queue);
+    ui.set(
+        "notify",
+        lua.create_function(move |lua, (message, opts): (String, Option<mlua::Table>)| {
+            let level = match opts.map(|o| o.get::<Option<String>>("level")).transpose()?.flatten() {
+                None => NotifyLevel::Info,
+                Some(level) => match level.as_str() {
+                    "info" => NotifyLevel::Info,
+                    "success" => NotifyLevel::Success,
+                    "error" => NotifyLevel::Error,
+                    other => {
+                        return Err(located_error(
+                            lua,
+                            format!("notify: level must be \"info\", \"success\" or \"error\", got \"{other}\""),
+                        ))
+                    },
+                },
+            };
+            notify_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(EditorCommand::Notify { message, level });
+            Ok(())
+        })?,
+    )?;
+
+    let items = Arc::clone(status);
+    let known = Arc::clone(commands);
+    ui.set(
+        "status_item",
+        lua.create_function(move |lua, spec: mlua::Table| {
+            let text: String = spec
+                .get::<Option<String>>("text")?
+                .ok_or_else(|| located_error(lua, "status_item needs `text`"))?;
+            let align = match spec.get::<Option<String>>("align")?.as_deref() {
+                None | Some("right") => StatusAlign::Right,
+                Some("left") => StatusAlign::Left,
+                Some(other) => {
+                    return Err(located_error(
+                        lua,
+                        format!(
+                            "status_item: align must be \"left\" or \"right\", got \"{other}\""
+                        ),
+                    ))
+                },
+            };
+            let command = spec.get::<Option<String>>("command")?;
+            let on_click = spec.get::<Option<mlua::Function>>("on_click")?;
+            let action = match (command, on_click) {
+                (Some(_), Some(_)) => {
+                    return Err(located_error(
+                        lua,
+                        "status_item: give `command` or `on_click`, not both",
+                    ))
+                },
+                (Some(name), None) => {
+                    check_command_name(lua, &name, &known)?;
+                    Some(BindingAction::Command(name))
+                },
+                (None, Some(function)) => {
+                    Some(BindingAction::Lua(lua.create_registry_value(function)?))
+                },
+                (None, None) => None,
+            };
+
+            let id = {
+                let mut state = items.lock().unwrap_or_else(|e| e.into_inner());
+                state.next_id += 1;
+                let id = state.next_id;
+                state.items.push(StatusItem {
+                    id,
+                    text,
+                    align,
+                    on_click: action,
+                });
+                id
+            };
+
+            // The handle scripts keep: item:set_text("…"), item:remove().
+            let handle = lua.create_table()?;
+            handle.set("id", id)?;
+            let state = Arc::clone(&items);
+            handle.set(
+                "set_text",
+                lua.create_function(move |_, (_, text): (mlua::Table, String)| {
+                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(item) = state.items.iter_mut().find(|i| i.id == id) {
+                        item.text = text;
+                    }
+                    Ok(())
+                })?,
+            )?;
+            let state = Arc::clone(&items);
+            handle.set(
+                "remove",
+                lua.create_function(move |_, _: mlua::Table| {
+                    state.lock().unwrap_or_else(|e| e.into_inner()).items.retain(|i| i.id != id);
+                    Ok(())
+                })?,
+            )?;
+            Ok(handle)
+        })?,
+    )
+}
+
+/// Installs `pinel.on(event, function)`. Needs `pinel` to exist already.
+fn install_events(lua: &Lua, handlers: &SharedHandlers) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let handlers = Arc::clone(handlers);
+    pinel.set(
+        "on",
+        lua.create_function(move |lua, (event, function): (String, mlua::Function)| {
+            if !EVENTS.contains(&event.as_str()) {
+                let guess = EVENTS
+                    .iter()
+                    .map(|e| (crate::theme::edit_distance(&event, e), *e))
+                    .filter(|(d, _)| *d <= 3)
+                    .min_by_key(|(d, _)| *d);
+                return Err(located_error(
+                    lua,
+                    match guess {
+                        Some((_, guess)) => {
+                            format!("unknown event {event} (did you mean {guess}?)")
+                        },
+                        None => format!("unknown event {event} (events: {})", EVENTS.join(", ")),
+                    },
+                ));
+            }
+            let key = lua.create_registry_value(function)?;
+            handlers.lock().unwrap_or_else(|e| e.into_inner()).push((event, key));
+            Ok(())
+        })?,
+    )
+}
+
 /// Installs the global `pinel` table.
 fn install_api(
     lua: &Lua,
@@ -599,7 +1324,33 @@ pub fn load_startup_script(
 /// gives a runtime with no commands and no error, so later API calls (and a
 /// reload after the file is created) still have somewhere to run.
 fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) -> StartupScriptLoad {
-    let runtime = match ScriptRuntime::new() {
+    load_into(ScriptRuntime::new(), path, "init.lua", options)
+}
+
+/// Loads an enabled plugin's `init.lua` from `dir` into its own sandboxed
+/// runtime with `permissions`. Errors name it `<id>/init.lua`.
+pub fn load_plugin(
+    dir: &std::path::Path,
+    id: &str,
+    permissions: &[Permission],
+    prefs: &crate::config::preferences::EditorPreferences,
+) -> StartupScriptLoad {
+    load_into(
+        ScriptRuntime::sandboxed(permissions),
+        dir.join("init.lua"),
+        &format!("{id}/init.lua"),
+        prefs.option_snapshot(),
+    )
+}
+
+/// Reads `path` and runs it as `chunk_name` in `runtime`.
+fn load_into(
+    runtime: Result<ScriptRuntime, String>,
+    path: PathBuf,
+    chunk_name: &str,
+    options: Vec<(&'static str, OptionValue)>,
+) -> StartupScriptLoad {
+    let runtime = match runtime {
         Ok(runtime) => {
             runtime.set_options(options);
             runtime
@@ -609,7 +1360,7 @@ fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) ->
                 path,
                 source: None,
                 commands: Vec::new(),
-                error: Some(format!("init.lua: couldn't start Lua: {err}")),
+                error: Some(format!("{chunk_name}: couldn't start Lua: {err}")),
                 runtime: None,
             };
         },
@@ -632,13 +1383,13 @@ fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) ->
                 path,
                 source: None,
                 commands: Vec::new(),
-                error: Some(format!("init.lua: {err}")),
+                error: Some(format!("{chunk_name}: {err}")),
                 runtime: Some(runtime),
             };
         },
     };
 
-    let error = runtime.run(&source, "init.lua").err();
+    let error = runtime.run(&source, chunk_name).err();
     StartupScriptLoad {
         path,
         commands: runtime.take_commands(),
@@ -660,6 +1411,16 @@ pub fn eval_script(source: &str) -> Result<Vec<EditorCommand>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_lua_error_message_drops_traceback() -> LuaResult<()> {
+        let lua = Lua::new();
+        let f: mlua::Function =
+            lua.load("return function() error('bad') end").set_name("=x.lua").eval()?;
+        let message = f.call::<()>(()).err().as_ref().map(lua_error_message).unwrap_or_default();
+        assert_eq!(message, "x.lua:1: bad");
+        Ok(())
+    }
 
     #[test]
     fn test_lua_error_message_strips_prefix() -> LuaResult<()> {
@@ -805,6 +1566,336 @@ mod tests {
         let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
         assert!(err.contains("theme can't be set to a table"), "{err}");
         Ok(())
+    }
+
+    fn runtime_with_buffer() -> Result<ScriptRuntime, String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.set_buffer(Some(BufferSnapshot {
+            path: Some(PathBuf::from("/p/main.rs")),
+            name: "main.rs".into(),
+            language: "rs".into(),
+            text: "fn main() {}\n".into(),
+            line: 1,
+            column: 4,
+            selection: "main".into(),
+        }));
+        Ok(runtime)
+    }
+
+    #[test]
+    fn test_load_plugin_runs_sandboxed_with_plugin_chunk_name(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("init.lua"),
+            "pinel.ui.show_sidebar(false)\nassert(os == nil)\nerror('boom')\n",
+        )?;
+        let prefs = crate::config::preferences::EditorPreferences::default();
+        let load = load_plugin(dir.path(), "word-count", &[], &prefs);
+        assert_eq!(load.commands.len(), 1);
+        assert_eq!(load.error.as_deref(), Some("word-count/init.lua:3: boom"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_runtime_has_api_but_no_os_io() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        runtime.run(
+            r#"assert(os == nil and io == nil and require == nil and load == nil)
+               assert(pinel.fs == nil and pinel.shell == nil)
+               pinel.ui.show_sidebar(false)"#,
+            "plugin.lua",
+        )?;
+        assert_eq!(runtime.take_commands().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_instruction_limit_is_per_call() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        // ~3 instructions per iteration: 10M iterations is about 30M of the
+        // 50M budget, so it only passes twice if the budget resets per call.
+        let busy = "local x = 0 for i = 1, 10000000 do x = x + 1 end";
+        runtime.run(busy, "plugin.lua")?;
+        runtime.run(busy, "plugin.lua")?;
+        let err = runtime.run("while true do end", "plugin.lua").err().unwrap_or_default();
+        assert!(err.contains("ran too long"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_fs_permission() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("note.txt");
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs])?;
+        runtime.run(
+            &format!(
+                r#"local p = {path:?}
+                   pinel.fs.write(p, "hello")
+                   assert(pinel.fs.exists(p) and pinel.fs.read(p) == "hello")
+                   assert(pinel.fs.list({dir:?})[1] == "note.txt")
+                   assert(pinel.shell == nil)"#,
+                path = file.to_string_lossy(),
+                dir = dir.path().to_string_lossy()
+            ),
+            "plugin.lua",
+        )?;
+        assert_eq!(fs::read_to_string(&file)?, "hello");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_sandboxed_shell_permission() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Shell])?;
+        runtime.run(
+            r#"local r = pinel.shell.run("echo", { "hi; rm -rf /" })
+               assert(r.status == 0, tostring(r.status))
+               assert(r.stdout == "hi; rm -rf /\n", r.stdout)
+               assert(pinel.fs == nil)"#,
+            "plugin.lua",
+        )
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_run_with_timeout_stops_slow_programs() {
+        let result = run_with_timeout(
+            "sleep",
+            &["5".to_string()],
+            std::time::Duration::from_millis(100),
+        );
+        assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn test_permission_parse_and_names() {
+        for permission in Permission::ALL {
+            assert_eq!(Permission::parse(permission.name()), Some(permission));
+            assert!(!permission.describe().is_empty());
+        }
+        assert_eq!(Permission::parse("root"), None);
+    }
+
+    #[test]
+    fn test_notify_levels() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.ui.notify("hi") pinel.ui.notify("ok", { level = "success" })
+               pinel.ui.notify("bad", { level = "error" })"#,
+            "init.lua",
+        )?;
+        let levels: Vec<NotifyLevel> = runtime
+            .take_commands()
+            .into_iter()
+            .filter_map(|c| match c {
+                EditorCommand::Notify { level, .. } => Some(level),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            levels,
+            vec![NotifyLevel::Info, NotifyLevel::Success, NotifyLevel::Error]
+        );
+        let err = runtime
+            .run(r#"pinel.ui.notify("x", { level = "warn" })"#, "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("level must be"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_add_update_remove() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"branch = pinel.ui.status_item({ text = "main", align = "left" })
+               clock = pinel.ui.status_item({ text = "12:00", command = "Toggle Terminal" })
+               branch:set_text("dev")"#,
+            "init.lua",
+        )?;
+        let items = runtime.status_items();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            (items[0].text.as_str(), items[0].align, items[0].clickable),
+            ("dev", StatusAlign::Left, false)
+        );
+        assert_eq!(
+            (items[1].align, items[1].clickable),
+            (StatusAlign::Right, true)
+        );
+        assert_eq!(
+            runtime.click_status_item(items[1].id)?,
+            BindingOutcome::RunCommand("Toggle Terminal".into())
+        );
+        runtime.run("branch:remove() branch:set_text('gone')", "x")?;
+        assert_eq!(runtime.status_items().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_on_click_runs_lua() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"item = pinel.ui.status_item({ text = "0", on_click = function()
+                   item:set_text("1") pinel.ui.notify("clicked") end })"#,
+            "init.lua",
+        )?;
+        let id = runtime.status_items()[0].id;
+        assert_eq!(runtime.click_status_item(id)?, BindingOutcome::Ran);
+        assert_eq!(runtime.status_items()[0].text, "1");
+        assert_eq!(runtime.take_commands().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_status_item_rejects_bad_specs() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        for (script, expected) in [
+            ("pinel.ui.status_item({})", "needs `text`"),
+            ("pinel.ui.status_item({ text = 'x', align = 'top' })", "align must be"),
+            ("pinel.ui.status_item({ text = 'x', command = 'Nope' })", "unknown command"),
+            ("pinel.ui.status_item({ text = 'x', command = 'Save File', on_click = function() end })", "not both"),
+        ] {
+            let err = runtime.run(script, "init.lua").err().unwrap_or_default();
+            assert!(err.contains(expected), "{script}: {err}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_buffer_current_reads_snapshot() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        runtime.run(
+            r#"local b = pinel.buffer.current()
+               assert(b.path == "/p/main.rs" and b.name == "main.rs" and b.language == "rs")
+               assert(b.text == "fn main() {}\n" and b.selection == "main")
+               assert(b.line == 1 and b.column == 4)
+               local l, c = pinel.editor.cursor() assert(l == 1 and c == 4)"#,
+            "init.lua",
+        )
+    }
+
+    #[test]
+    fn test_buffer_current_is_nil_without_editor() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run("assert(pinel.buffer.current() == nil)", "init.lua")?;
+        let err = runtime.run("pinel.buffer.insert('x')", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("insert: no file is open"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_buffer_edits_queue_commands() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        runtime.run(
+            r#"pinel.buffer.insert("// hi\n", 1)
+               pinel.buffer.replace_selection("start")
+               pinel.buffer.set_text("all new")
+               pinel.editor.set_cursor(3, 2)
+               pinel.editor.open("notes.md")"#,
+            "init.lua",
+        )?;
+        let commands = runtime.take_commands();
+        assert!(
+            matches!(&commands[0], EditorCommand::InsertText { text, at: Some((1, 1)) } if text == "// hi\n")
+        );
+        assert!(
+            matches!(&commands[1], EditorCommand::InsertText { text, at: None } if text == "start")
+        );
+        assert!(matches!(&commands[2], EditorCommand::ReplaceAllText(t) if t == "all new"));
+        assert!(matches!(
+            &commands[3],
+            EditorCommand::GotoPosition { line: 3, column: 2 }
+        ));
+        assert!(
+            matches!(&commands[4], EditorCommand::OpenPath(p) if p == std::path::Path::new("notes.md"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_buffer_positions_are_checked() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        let err = runtime.run("pinel.editor.set_cursor(0)", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("line must be 1 or more, got 0"), "{err}");
+        let err = runtime
+            .run("pinel.buffer.insert('x', nil, 3)", "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("a column needs a line"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_on_handlers_receive_payload_in_order() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"seen = {}
+               pinel.on("buffer_save", function(buf) table.insert(seen, "a:" .. buf.name .. ":" .. buf.language) end)
+               pinel.on("buffer_save", function(buf) table.insert(seen, "b:" .. buf.path) end)
+               pinel.on("buffer_open", function() table.insert(seen, "open") end)"#,
+            "init.lua",
+        )?;
+        assert!(runtime.has_handlers());
+        let errors = runtime.emit(
+            "buffer_save",
+            &EventPayload::buffer(std::path::Path::new("/tmp/x/main.rs")),
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        runtime.run(
+            r#"assert(#seen == 2, "count " .. #seen) assert(seen[1] == "a:main.rs:rs", seen[1])
+               assert(seen[2] == "b:/tmp/x/main.rs", seen[2])"#,
+            "check",
+        )
+    }
+
+    #[test]
+    fn test_on_handler_error_does_not_stop_others() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.on("theme_changed", function() error("boom") end)
+               pinel.on("theme_changed", function(t) pinel.ui.set_sidebar_width(#t.name * 100) end)"#,
+            "init.lua",
+        )?;
+        let errors = runtime.emit(
+            "theme_changed",
+            &EventPayload::Theme {
+                name: "Nord".into(),
+            },
+        );
+        assert_eq!(
+            errors,
+            vec!["init.lua:1: boom (in theme_changed handler)".to_string()]
+        );
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::SetSidebarWidth(w)] if *w == 400.0
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn test_on_unknown_event_suggests() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        assert!(!runtime.has_handlers());
+        let err = runtime
+            .run(r#"pinel.on("buffer_saved", function() end)"#, "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("did you mean buffer_save?"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_emit_with_no_payload_passes_nil() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run(
+            r#"pinel.on("startup_done", function(x) assert(x == nil) ok = true end)"#,
+            "init.lua",
+        )?;
+        assert!(runtime.emit("startup_done", &EventPayload::None).is_empty());
+        runtime.run("assert(ok)", "check")
     }
 
     #[test]

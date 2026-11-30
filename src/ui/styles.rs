@@ -160,7 +160,7 @@ pub fn tree_row_style(selected: bool) -> impl Fn(&Theme, ButtonStatus) -> Button
                 colors.text_secondary
             },
             border: Border {
-                radius: RADIUS_SM.into(),
+                radius: radius_sm().into(),
                 ..Border::default()
             },
             shadow: Default::default(),
@@ -189,7 +189,7 @@ pub fn tab_button_style(is_active: bool) -> impl Fn(&Theme, ButtonStatus) -> But
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: BORDER_RADIUS_TAB.into(),
+                radius: border_radius_tab().into(),
             },
             shadow: Default::default(),
             snap: false,
@@ -255,7 +255,7 @@ pub fn chat_message_bubble_style(_theme: &Theme) -> container::Style {
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
         },
         ..Default::default()
     }
@@ -323,7 +323,7 @@ pub fn search_panel_style(_theme: &Theme) -> container::Style {
         border: Border {
             color: theme().border_subtle,
             width: 1.0,
-            radius: BORDER_RADIUS.into(),
+            radius: border_radius().into(),
         },
         shadow: iced::Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.5),

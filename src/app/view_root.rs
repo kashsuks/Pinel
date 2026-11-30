@@ -85,12 +85,12 @@ impl App {
                     self.settings_open
                 ),
             ]
-            .spacing(SPACE_1)
+            .spacing(space_1())
             .padding(iced::Padding {
-                top: SPACE_2,
-                right: SPACE_1,
-                bottom: SPACE_1,
-                left: SPACE_1,
+                top: space_2(),
+                right: space_1(),
+                bottom: space_1(),
+                left: space_1(),
             }),
         )
         .width(Length::Fixed(48.0))
@@ -139,12 +139,12 @@ impl App {
                 ),
             };
 
-            let activity_separator = container(text(""))
+            let activity_separator = container(ui_text(""))
                 .width(Length::Fixed(1.0))
                 .height(Length::Fill)
                 .style(activity_panel_separator_style);
 
-            let separator = container(text(""))
+            let separator = container(ui_text(""))
                 .width(Length::Fixed(1.0))
                 .height(Length::Fill)
                 .style(sidebar_editor_separator_style);
@@ -165,7 +165,7 @@ impl App {
             ]
             .into()
         } else {
-            let activity_separator = container(text(""))
+            let activity_separator = container(ui_text(""))
                 .width(Length::Fixed(1.0))
                 .height(Length::Fill)
                 .style(activity_panel_separator_style);
@@ -288,7 +288,7 @@ fn activity_button<'a>(
             .style(move |_t| container::Style {
                 background: Some(Background::Color(bg)),
                 border: iced::Border {
-                    radius: RADIUS_SM.into(),
+                    radius: radius_sm().into(),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -301,7 +301,7 @@ fn activity_button<'a>(
             _ => iced::Color::TRANSPARENT,
         })),
         border: iced::Border {
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
             ..Default::default()
         },
         text_color: icon_color,

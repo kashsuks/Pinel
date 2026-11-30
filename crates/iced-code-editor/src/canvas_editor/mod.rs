@@ -102,6 +102,8 @@ pub struct CodeEditor {
     pub(crate) horizontal_scroll_offset: f32,
     /// Editor theme style
     pub(crate) style: Style,
+    /// Host-supplied syntax colours, separate from the canvas style.
+    pub(crate) syntax_theme: Option<syntect::highlighting::Theme>,
     /// Syntax highlighting language
     pub(crate) syntax: String,
     /// Last cursor blink time
@@ -623,6 +625,7 @@ impl CodeEditor {
             cursors: cursor_set::CursorSet::new((0, 0)),
             horizontal_scroll_offset: 0.0,
             style: crate::theme::from_iced_theme(&iced::Theme::TokyoNightStorm),
+            syntax_theme: None,
             syntax: syntax.to_string(),
             last_blink: Instant::now(),
             cursor_visible: true,

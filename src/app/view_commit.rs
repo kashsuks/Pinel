@@ -1,9 +1,10 @@
 //! the tab that shows one commit: its details, then the diff of every file
 
+use crate::theme::ui_text;
 use std::collections::HashSet;
 
 use iced::{
-    widget::{button, column, container, row, scrollable, text, Space},
+    widget::{button, column, container, row, scrollable, Space},
     Background, Border, Color, Element, Length,
 };
 
@@ -16,7 +17,7 @@ use crate::{
     },
     message::Message,
     theme::{
-        theme, CODE_FONT, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_MD, TEXT_SM, TEXT_XS,
+        radius_sm, space_1, space_2, space_3, space_4, text_md, text_sm, text_xs, theme, CODE_FONT,
     },
     ui::{
         commit_card::{GREEN, RED},
@@ -39,10 +40,10 @@ impl App {
         let commit = self.git_history.iter().find(|c| c.hash == hash);
         let muted = theme().text_muted;
 
-        let mut page = column![view_header(hash, detail, commit)].spacing(SPACE_4).padding(20);
+        let mut page = column![view_header(hash, detail, commit)].spacing(space_4()).padding(20);
         match diff {
-            None => page = page.push(text("Loading diff...").size(TEXT_SM).color(muted)),
-            Some([]) => page = page.push(text("No file changes").size(TEXT_SM).color(muted)),
+            None => page = page.push(ui_text("Loading diff...").size(text_sm()).color(muted)),
+            Some([]) => page = page.push(ui_text("No file changes").size(text_sm()).color(muted)),
             Some(files) => {
                 for (idx, file) in files.iter().enumerate() {
                     page = page.push(view_file_diff(
@@ -61,7 +62,7 @@ impl App {
 
 /// a plain text button in the link colour
 fn link<'a>(label: &str, on_press: Message) -> Element<'a, Message> {
-    button(text(label.to_string()).size(TEXT_SM).color(BLUE))
+    button(ui_text(label.to_string()).size(text_sm()).color(BLUE))
         .padding(0)
         .style(|_theme, _status| button::Style {
             text_color: BLUE,
@@ -82,28 +83,28 @@ fn view_header<'a>(
         .or(commit.map(|c| c.subject.as_str()))
         .unwrap_or_default();
 
-    let mut header = column![text(subject).size(20).color(primary)].spacing(SPACE_2);
+    let mut header = column![ui_text(subject).size(20).color(primary)].spacing(space_2());
 
     if let Some(body) = detail.map(|d| d.body.as_str()).filter(|b| !b.is_empty()) {
-        header = header.push(text(body).size(TEXT_MD).color(muted));
+        header = header.push(ui_text(body).size(text_md()).color(muted));
     }
 
     match detail {
         Some(d) => {
             header = header
-                .push(text(format!("{} <{}>", d.author, d.email)).size(TEXT_SM).color(primary))
+                .push(ui_text(format!("{} <{}>", d.author, d.email)).size(text_sm()).color(primary))
                 .push(
-                    text(format!(
+                    ui_text(format!(
                         "{} ({})",
                         relative_time(unix_now(), d.timestamp),
                         d.date
                     ))
-                    .size(TEXT_SM)
+                    .size(text_sm())
                     .color(muted),
                 )
                 .push(
                     row![
-                        text(format!(
+                        ui_text(format!(
                             "{} file{} changed,",
                             d.files_changed,
                             if d.files_changed == 1 {
@@ -112,22 +113,24 @@ fn view_header<'a>(
                                 "s"
                             }
                         ))
-                        .size(TEXT_SM)
+                        .size(text_sm())
                         .color(muted),
-                        text(format!("{} insertions(+),", d.insertions)).size(TEXT_SM).color(GREEN),
-                        text(format!("{} deletions(-)", d.deletions)).size(TEXT_SM).color(RED),
+                        ui_text(format!("{} insertions(+),", d.insertions))
+                            .size(text_sm())
+                            .color(GREEN),
+                        ui_text(format!("{} deletions(-)", d.deletions)).size(text_sm()).color(RED),
                     ]
-                    .spacing(SPACE_1),
+                    .spacing(space_1()),
                 );
         },
-        None => header = header.push(text("Loading details...").size(TEXT_SM).color(muted)),
+        None => header = header.push(ui_text("Loading details...").size(text_sm()).color(muted)),
     }
 
     let mut hash_row = row![
-        text(hash).size(TEXT_SM).color(muted).font(CODE_FONT),
+        ui_text(hash).size(text_sm()).color(muted).font(CODE_FONT),
         link("Copy", Message::CopyText(hash.to_string())),
     ]
-    .spacing(SPACE_3)
+    .spacing(space_3())
     .align_y(iced::Alignment::Center);
     if let Some(url) = detail.and_then(|d| d.github_url.clone()) {
         hash_row = hash_row.push(link("Open on GitHub", Message::OpenUrl(url)));
@@ -136,8 +139,8 @@ fn view_header<'a>(
 
     if let Some(commit) = commit {
         if !commit.parents.is_empty() {
-            let mut parents = row![text("Parents").size(TEXT_SM).color(muted)]
-                .spacing(SPACE_2)
+            let mut parents = row![ui_text("Parents").size(text_sm()).color(muted)]
+                .spacing(space_2())
                 .align_y(iced::Alignment::Center);
             for parent in &commit.parents {
                 parents = parents.push(link(
@@ -178,24 +181,24 @@ fn view_file_diff<'a>(
 
     let header = button(
         row![
-            text(if folded {
+            ui_text(if folded {
                 "▸"
             } else {
                 "▾"
             })
-            .size(TEXT_MD)
+            .size(text_md())
             .color(muted),
-            text(letter).size(TEXT_MD).color(color),
-            text(title).size(TEXT_MD).color(primary),
+            ui_text(letter).size(text_md()).color(color),
+            ui_text(title).size(text_md()).color(primary),
             Space::new().width(Length::Fill),
-            text(format!("+{}", file.added)).size(TEXT_XS).color(GREEN),
-            text(format!("-{}", file.removed)).size(TEXT_XS).color(RED),
+            ui_text(format!("+{}", file.added)).size(text_xs()).color(GREEN),
+            ui_text(format!("-{}", file.removed)).size(text_xs()).color(RED),
         ]
-        .spacing(SPACE_2)
+        .spacing(space_2())
         .align_y(iced::Alignment::Center),
     )
     .width(Length::Fill)
-    .padding(SPACE_2)
+    .padding(space_2())
     .on_press(Message::ToggleCommitFile(idx))
     .style(|_theme, status| button::Style {
         background: Some(Background::Color(
@@ -207,7 +210,7 @@ fn view_file_diff<'a>(
         )),
         text_color: theme().text_primary,
         border: Border {
-            radius: RADIUS_SM.into(),
+            radius: radius_sm().into(),
             ..Border::default()
         },
         ..button::Style::default()
@@ -216,11 +219,11 @@ fn view_file_diff<'a>(
     let mut section = column![header].spacing(2);
     if !folded {
         if file.binary {
-            section = section.push(text("Binary file not shown").size(TEXT_SM).color(muted));
+            section = section.push(ui_text("Binary file not shown").size(text_sm()).color(muted));
         }
         for hunk in &file.hunks {
-            section =
-                section.push(text(&hunk.header).size(TEXT_XS).color(BLUE).font(prefs.code_font()));
+            section = section
+                .push(ui_text(&hunk.header).size(text_xs()).color(BLUE).font(prefs.code_font()));
 
             section =
                 section.push(
@@ -232,8 +235,8 @@ fn view_file_diff<'a>(
         }
         if file.hidden_lines > 0 {
             section = section.push(
-                text(format!("{} more lines not shown", file.hidden_lines))
-                    .size(TEXT_XS)
+                ui_text(format!("{} more lines not shown", file.hidden_lines))
+                    .size(text_xs())
                     .color(muted),
             );
         }
@@ -253,8 +256,8 @@ fn view_diff_line<'a>(
         LineKind::Context => (None, ' '),
     };
     let number = |n: Option<usize>| {
-        text(n.map(|n| n.to_string()).unwrap_or_default())
-            .size(TEXT_XS)
+        ui_text(n.map(|n| n.to_string()).unwrap_or_default())
+            .size(text_xs())
             .color(theme().text_dim)
             .font(font)
             .width(Length::Fixed(44.0))
@@ -264,13 +267,13 @@ fn view_diff_line<'a>(
         row![
             number(line.old_line),
             number(line.new_line),
-            text(format!("{sign}{}", line.text))
+            ui_text(format!("{sign}{}", line.text))
                 .size(font_size)
                 .color(theme().text_primary)
                 .font(font)
                 .wrapping(iced::widget::text::Wrapping::None),
         ]
-        .spacing(SPACE_2),
+        .spacing(space_2()),
     )
     .width(Length::Fill)
     .style(move |_theme| container::Style {
