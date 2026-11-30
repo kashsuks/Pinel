@@ -93,7 +93,44 @@ pub enum EditorCommand {
     },
     /// `pinel.commands.run(name)`: a built-in or registered command.
     RunCommand(String),
+    /// Insert text in the active editor, replacing its selection, after
+    /// moving the cursor to `at` (1-based line, column) if given.
+    InsertText {
+        text: String,
+        at: Option<(usize, usize)>,
+    },
+    /// Replace the whole text of the active editor.
+    ReplaceAllText(String),
+    /// Move the cursor in the active editor (1-based line, column).
+    GotoPosition {
+        line: usize,
+        column: usize,
+    },
+    /// Open a file in a tab.
+    OpenPath(PathBuf),
 }
+
+/// The active editor as `pinel.buffer.current()` sees it. Lines and
+/// columns are 1-based, like in the status bar.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BufferSnapshot {
+    /// File path, or `None` for an unsaved new file.
+    pub path: Option<PathBuf>,
+    /// Name shown on the tab.
+    pub name: String,
+    /// File extension, e.g. `rs`, or empty.
+    pub language: String,
+    /// Whole text.
+    pub text: String,
+    /// Cursor line.
+    pub line: usize,
+    /// Cursor column.
+    pub column: usize,
+    /// Selected text, or empty.
+    pub selection: String,
+}
+
+type SharedBuffer = Arc<Mutex<Option<BufferSnapshot>>>;
 
 /// The result of loading `init.lua` at startup or on reload.
 #[derive(Debug)]
@@ -235,6 +272,7 @@ pub struct ScriptRuntime {
     keymap: SharedKeymap,
     commands: SharedCommands,
     handlers: SharedHandlers,
+    buffer: SharedBuffer,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -252,9 +290,11 @@ impl ScriptRuntime {
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
         let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
         let handlers: SharedHandlers = Arc::new(Mutex::new(Vec::new()));
+        let buffer: SharedBuffer = Arc::new(Mutex::new(None));
         install_api(&lua, &queue, &options, &keymap, &commands)
             .map_err(|e| lua_error_message(&e))?;
         install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
+        install_buffer(&lua, &queue, &buffer).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
@@ -262,7 +302,14 @@ impl ScriptRuntime {
             keymap,
             commands,
             handlers,
+            buffer,
         })
+    }
+
+    /// Sets the active editor `pinel.buffer.current()` returns; `None` when
+    /// no editor tab is active.
+    pub fn set_buffer(&self, snapshot: Option<BufferSnapshot>) {
+        *self.buffer.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
 
     /// Whether any `pinel.on` handler is registered, so the app can skip
@@ -650,6 +697,148 @@ fn install_commands(
     pinel.set("commands", table)
 }
 
+/// Registers `table.<name>` as a Lua function that, given a valid active
+/// editor, queues the command `make` builds; errors otherwise.
+fn editor_fn<A>(
+    lua: &Lua,
+    table: &mlua::Table,
+    name: &'static str,
+    queue: &CommandQueue,
+    buffer: &SharedBuffer,
+    make: impl Fn(&Lua, A) -> LuaResult<EditorCommand> + 'static,
+) -> LuaResult<()>
+where
+    A: mlua::FromLuaMulti,
+{
+    let queue = Arc::clone(queue);
+    let buffer = Arc::clone(buffer);
+    let f = lua.create_function(move |lua, args: A| {
+        if buffer.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            return Err(located_error(
+                lua,
+                format!("{name}: no file is open in the editor"),
+            ));
+        }
+        let command = make(lua, args)?;
+        queue.lock().unwrap_or_else(|e| e.into_inner()).push(command);
+        Ok(())
+    })?;
+    table.set(name, f)
+}
+
+/// A 1-based line or column from Lua, or an error naming `what`.
+fn position(lua: &Lua, what: &str, value: i64) -> LuaResult<usize> {
+    usize::try_from(value)
+        .ok()
+        .filter(|v| *v >= 1)
+        .ok_or_else(|| located_error(lua, format!("{what} must be 1 or more, got {value}")))
+}
+
+/// Installs `pinel.buffer` (read and edit the active file) and
+/// `pinel.editor` (cursor and opening files). Edits are queued and go
+/// through the editor like typing, so undo works; they apply after the Lua
+/// function returns.
+fn install_buffer(lua: &Lua, queue: &CommandQueue, buffer: &SharedBuffer) -> LuaResult<()> {
+    let pinel: mlua::Table = lua.globals().get("pinel")?;
+    let buf = lua.create_table()?;
+    let editor = lua.create_table()?;
+
+    let read = Arc::clone(buffer);
+    buf.set(
+        "current",
+        lua.create_function(move |lua, ()| {
+            let snapshot = read.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let Some(s) = snapshot else {
+                return Ok(Value::Nil);
+            };
+            let t = lua.create_table()?;
+            if let Some(path) = &s.path {
+                t.set("path", path.to_string_lossy().into_owned())?;
+            }
+            t.set("name", s.name)?;
+            t.set("language", s.language)?;
+            t.set("text", s.text)?;
+            t.set("line", s.line)?;
+            t.set("column", s.column)?;
+            t.set("selection", s.selection)?;
+            Ok(Value::Table(t))
+        })?,
+    )?;
+
+    editor_fn(
+        lua,
+        &buf,
+        "insert",
+        queue,
+        buffer,
+        |lua, (text, line, column): (String, Option<i64>, Option<i64>)| {
+            let at = match (line, column) {
+                (Some(line), column) => Some((
+                    position(lua, "line", line)?,
+                    position(lua, "column", column.unwrap_or(1))?,
+                )),
+                (None, Some(_)) => {
+                    return Err(located_error(lua, "insert: a column needs a line too"))
+                },
+                (None, None) => None,
+            };
+            Ok(EditorCommand::InsertText { text, at })
+        },
+    )?;
+    editor_fn(
+        lua,
+        &buf,
+        "replace_selection",
+        queue,
+        buffer,
+        |_, text: String| Ok(EditorCommand::InsertText { text, at: None }),
+    )?;
+    editor_fn(lua, &buf, "set_text", queue, buffer, |_, text: String| {
+        Ok(EditorCommand::ReplaceAllText(text))
+    })?;
+
+    editor_fn(
+        lua,
+        &editor,
+        "set_cursor",
+        queue,
+        buffer,
+        |lua, (line, column): (i64, Option<i64>)| {
+            Ok(EditorCommand::GotoPosition {
+                line: position(lua, "line", line)?,
+                column: position(lua, "column", column.unwrap_or(1))?,
+            })
+        },
+    )?;
+
+    let read = Arc::clone(buffer);
+    editor.set(
+        "cursor",
+        lua.create_function(move |_, ()| {
+            let snapshot = read.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Ok(snapshot.map(|s| (s.line, s.column)).unwrap_or((0, 0)))
+        })?,
+    )?;
+
+    let open_queue = Arc::clone(queue);
+    editor.set(
+        "open",
+        lua.create_function(move |lua, path: String| {
+            if path.trim().is_empty() {
+                return Err(located_error(lua, "open: the path is empty"));
+            }
+            open_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(EditorCommand::OpenPath(PathBuf::from(path)));
+            Ok(())
+        })?,
+    )?;
+
+    pinel.set("buffer", buf)?;
+    pinel.set("editor", editor)
+}
+
 /// Installs `pinel.on(event, function)`. Needs `pinel` to exist already.
 fn install_events(lua: &Lua, handlers: &SharedHandlers) -> LuaResult<()> {
     let pinel: mlua::Table = lua.globals().get("pinel")?;
@@ -960,6 +1149,84 @@ mod tests {
         assert!(err.contains("vim_mode must be true or false"), "{err}");
         let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
         assert!(err.contains("theme can't be set to a table"), "{err}");
+        Ok(())
+    }
+
+    fn runtime_with_buffer() -> Result<ScriptRuntime, String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.set_buffer(Some(BufferSnapshot {
+            path: Some(PathBuf::from("/p/main.rs")),
+            name: "main.rs".into(),
+            language: "rs".into(),
+            text: "fn main() {}\n".into(),
+            line: 1,
+            column: 4,
+            selection: "main".into(),
+        }));
+        Ok(runtime)
+    }
+
+    #[test]
+    fn test_buffer_current_reads_snapshot() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        runtime.run(
+            r#"local b = pinel.buffer.current()
+               assert(b.path == "/p/main.rs" and b.name == "main.rs" and b.language == "rs")
+               assert(b.text == "fn main() {}\n" and b.selection == "main")
+               assert(b.line == 1 and b.column == 4)
+               local l, c = pinel.editor.cursor() assert(l == 1 and c == 4)"#,
+            "init.lua",
+        )
+    }
+
+    #[test]
+    fn test_buffer_current_is_nil_without_editor() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run("assert(pinel.buffer.current() == nil)", "init.lua")?;
+        let err = runtime.run("pinel.buffer.insert('x')", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("insert: no file is open"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_buffer_edits_queue_commands() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        runtime.run(
+            r#"pinel.buffer.insert("// hi\n", 1)
+               pinel.buffer.replace_selection("start")
+               pinel.buffer.set_text("all new")
+               pinel.editor.set_cursor(3, 2)
+               pinel.editor.open("notes.md")"#,
+            "init.lua",
+        )?;
+        let commands = runtime.take_commands();
+        assert!(
+            matches!(&commands[0], EditorCommand::InsertText { text, at: Some((1, 1)) } if text == "// hi\n")
+        );
+        assert!(
+            matches!(&commands[1], EditorCommand::InsertText { text, at: None } if text == "start")
+        );
+        assert!(matches!(&commands[2], EditorCommand::ReplaceAllText(t) if t == "all new"));
+        assert!(matches!(
+            &commands[3],
+            EditorCommand::GotoPosition { line: 3, column: 2 }
+        ));
+        assert!(
+            matches!(&commands[4], EditorCommand::OpenPath(p) if p == std::path::Path::new("notes.md"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_buffer_positions_are_checked() -> Result<(), String> {
+        let runtime = runtime_with_buffer()?;
+        let err = runtime.run("pinel.editor.set_cursor(0)", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("line must be 1 or more, got 0"), "{err}");
+        let err = runtime
+            .run("pinel.buffer.insert('x', nil, 3)", "init.lua")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("a column needs a line"), "{err}");
         Ok(())
     }
 
