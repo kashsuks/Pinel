@@ -25,13 +25,20 @@ use crate::{
     },
     message::Message,
     theme::{theme, ICON_SIZE, RADIUS_SM, SPACE_2, SPACE_3, TEXT_MD, TEXT_SM, TEXT_XS},
-    ui::change_color,
+    ui::{
+        change_color,
+        codicon::{self, Codicon},
+    },
 };
 
 /// The height of the strip and floating drag preview.
 pub(super) const TAB_HEIGHT: f32 = 38.0;
 const TAB_GAP: f32 = 1.0;
 const TAB_CLOSE_SIZE: f32 = 22.0;
+/// Size of the close and unsaved-changes glyphs inside the close button.
+const TAB_TRAILING_ICON_SIZE: f32 = 16.0;
+/// Thickness of the accent line along the top of the active tab.
+const TAB_ACCENT_WIDTH: f32 = 2.0;
 const TAB_TITLE_SIZE: f32 = TEXT_MD;
 const TAB_TOP_RADIUS: f32 = 8.0;
 const TAB_JOIN_RADIUS: f32 = 6.0;
@@ -247,14 +254,12 @@ impl App {
             content = content.push(text(kind.letter()).size(TEXT_SM).color(change_color(kind)));
         }
 
-        let close_icon = if modified && (!hovered || floating) {
-            "●"
-        } else if active || hovered {
-            "×"
-        } else {
-            ""
-        };
-        let close = button(text(close_icon).size(TEXT_MD).center())
+        let close_icon: Element<'_, Message> =
+            match tab_trailing_icon(modified, active, hovered && !floating) {
+                Some(icon) => codicon::icon(icon, TAB_TRAILING_ICON_SIZE).into(),
+                None => Space::new().into(),
+            };
+        let close = button(container(close_icon).center(TAB_CLOSE_SIZE))
             .width(TAB_CLOSE_SIZE)
             .height(TAB_CLOSE_SIZE)
             .padding(0)
@@ -457,7 +462,37 @@ impl canvas::Program<Message> for JoinedTab {
                 .with_width(EDITOR_FRAME_WIDTH)
                 .with_color(colors.border_subtle),
         );
+
+        // The accent runs along the flat top, between the rounded shoulders,
+        // drawn over the outline so it reads as the tab's top edge.
+        let accent_y = TAB_ACCENT_WIDTH / 2.0;
+        let accent = canvas::Path::line(
+            Point::new(left + shoulder / 2.0, accent_y),
+            Point::new(right - shoulder / 2.0, accent_y),
+        );
+        frame.stroke(
+            &accent,
+            canvas::Stroke::default()
+                .with_width(TAB_ACCENT_WIDTH)
+                .with_color(theme().accent)
+                .with_line_cap(canvas::LineCap::Round),
+        );
         vec![frame.into_geometry()]
+    }
+}
+
+/// The glyph in a tab's trailing slot, or `None` to leave it empty.
+///
+/// Unsaved changes show a dot until the pointer is over the tab, so the
+/// active tab still says it is modified. Otherwise the close button shows
+/// on the active tab and on hover.
+fn tab_trailing_icon(modified: bool, active: bool, hovered: bool) -> Option<Codicon> {
+    if modified && !hovered {
+        Some(Codicon::CircleFilled)
+    } else if active || hovered {
+        Some(Codicon::Close)
+    } else {
+        None
     }
 }
 
@@ -530,4 +565,33 @@ fn scroll_tab_bar(offset: impl Fn(f32, f32) -> f32 + Send + 'static) -> iced::Ta
         result: None,
     })
     .map(Message::TabBarScrolled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tab_trailing_icon_modified_shows_dot_until_hovered() {
+        assert_eq!(
+            tab_trailing_icon(true, true, false),
+            Some(Codicon::CircleFilled)
+        );
+        assert_eq!(
+            tab_trailing_icon(true, false, false),
+            Some(Codicon::CircleFilled)
+        );
+        assert_eq!(tab_trailing_icon(true, false, true), Some(Codicon::Close));
+    }
+
+    #[test]
+    fn test_tab_trailing_icon_close_on_active_or_hover() {
+        assert_eq!(tab_trailing_icon(false, true, false), Some(Codicon::Close));
+        assert_eq!(tab_trailing_icon(false, false, true), Some(Codicon::Close));
+    }
+
+    #[test]
+    fn test_tab_trailing_icon_idle_tab_is_empty() {
+        assert_eq!(tab_trailing_icon(false, false, false), None);
+    }
 }

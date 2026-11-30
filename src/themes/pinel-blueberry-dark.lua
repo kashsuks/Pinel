@@ -1,0 +1,45 @@
+-- Pinel Blueberry Dark, built into Pinel.
+--
+-- The palette slots set every colour. The lines after them override single
+-- colours where this theme differs from what its palette gives.
+return {
+    name = "Pinel Blueberry Dark",
+
+    bg0 = "#181825",
+    bg1 = "#262636",
+    bg2 = "#1e1e2e",
+    bg3 = "#313244",
+    bg4 = "#313244",
+    bg5 = "#585b70",
+    fg0 = "#b4befe",
+    fg1 = "#a6adc8",
+    fg2 = "#9399b2",
+    fg3 = "#7f849c",
+    fg4 = "#6c7086",
+    fg5 = "#7f849c",
+    red = "#df4576",
+    orange = "#f9e2af",
+    yellow = "#89dceb",
+    green = "#00ffd2",
+    blue = "#00a9ff",
+    purple = "#cba6f7",
+    lavender = "#00a9ff",
+
+    ["border.subtle"] = "#45475a",
+    ["selection"] = "#cba6f740",
+    ["shadow.dark"] = "#0000008c",
+    ["shadow.light"] = "#cba6f70f",
+    ["status.warning"] = "#f9e2af",
+    ["editor.background"] = "#0f0f17",
+    ["editor.text"] = "#c5cce1",
+    ["editor.gutter.background"] = "#15151f",
+    ["editor.gutter.border"] = "#262636",
+    ["editor.line_number"] = "#6c7086",
+    ["editor.line_number.active"] = "#c5cce1",
+    ["editor.scrollbar.background"] = "#0f0f17",
+    ["editor.current_line"] = "#a5b0e71f",
+    ["editor.whitespace"] = "#6c7086",
+    ["editor.indent_guide"] = "#262636",
+    ["syntax.comment"] = "#9399b2",
+    ["syntax.operator"] = "#89dceb",
+}

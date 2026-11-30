@@ -129,12 +129,43 @@ pub struct MarkdownPreviewPane {
     pub state: MarkState,
 }
 
+/// Whether a toast reports a success or a problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationKind {
+    /// Something finished as expected, e.g. "Preferences saved".
+    Success,
+    /// Something went wrong and the user should know about it.
+    Error,
+}
+
 /// toast notification metadata.
 #[derive(Debug, Clone)]
+// `shown_at` is kept for a future auto-dismiss; nothing reads it yet.
 #[allow(dead_code)]
 pub struct Notification {
     pub message: String,
+    pub kind: NotificationKind,
     pub shown_at: Instant,
+}
+
+impl Notification {
+    /// A success toast showing `message`.
+    pub fn success(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Success,
+            shown_at: Instant::now(),
+        }
+    }
+
+    /// An error toast showing `message`.
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind: NotificationKind::Error,
+            shown_at: Instant::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -328,6 +359,24 @@ pub struct App {
     editor_preferences: EditorPreferences,
     active_theme_name: String,
     theme_dropdown_open: bool,
+    /// Theme names for the Settings picker, refreshed when it opens.
+    theme_names: Vec<String>,
+    /// Theme files as last seen, to notice saves (see `reload_theme_if_changed`).
+    theme_files_fingerprint: crate::config::theme_manager::ThemeFilesFingerprint,
+    /// Message of the last theme reload problem shown, so a clean reload can
+    /// clear it.
+    last_theme_problem: Option<String>,
+    /// The operating system's appearance, once known.
+    system_appearance: Option<iced::theme::Mode>,
+    /// Lua runtime `init.lua` ran in, kept for the session.
+    script_runtime: Option<scripting::ScriptRuntime>,
+    /// Commands `pinel.commands.run` asked for, run by `take_script_tasks`.
+    pending_script_runs: Vec<String>,
+    /// How many more `pinel.commands.run` calls the current user action may
+    /// make, so a command that runs itself can't loop forever.
+    script_run_budget: u32,
+    /// Options `init.lua` set with `pinel.opt`, kept out of preferences.lua.
+    script_option_overrides: Vec<crate::config::preferences::ScriptOverride>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -376,35 +425,63 @@ pub struct App {
     developer_panel_visible: bool,
 }
 
+/// How many `pinel.commands.run` calls one user action (a key press, a
+/// palette pick, loading `init.lua`) may make in a row.
+const SCRIPT_RUN_BUDGET: u32 = 64;
+
+/// Saved theme names that mean "the default theme": empty, `default`, and
+/// `Custom (init.lua)`, which older versions saved when `init.lua` set a
+/// colour. `init.lua` reapplies its colours at startup anyway.
+pub(crate) fn is_default_theme_alias(name: &str) -> bool {
+    name.is_empty() || name == "default" || name == "Custom (init.lua)"
+}
+
+/// Whether `name` is a theme that comes from an editable file (`theme.lua`
+/// or a user theme), rather than a built-in theme or `init.lua` overrides.
+pub(crate) fn theme_name_is_file_theme(name: &str) -> bool {
+    !crate::theme::BUILTIN_THEMES.contains(&name) && name != "Custom (init.lua)"
+}
+
+/// Joins config problems into one toast message, or `None` if there are none.
+/// Shows at most five so the toast stays readable.
+pub(crate) fn config_problems_message(problems: &[String]) -> Option<String> {
+    const MAX_SHOWN: usize = 5;
+    if problems.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<String> = problems.iter().take(MAX_SHOWN).cloned().collect();
+    if problems.len() > MAX_SHOWN {
+        lines.push(format!("…and {} more", problems.len() - MAX_SHOWN));
+    }
+    Some(lines.join("\n"))
+}
+
 impl Default for App {
     fn default() -> Self {
         let editor_preferences = prefs::load_preferences();
 
+        let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
             let name = &editor_preferences.theme_name;
-            if name == "Custom (theme.lua)" {
-                use crate::config::theme_manager;
-                let lua_theme = theme_manager::load_theme();
-                let t = crate::theme::ThemeColors::from_lua_theme(&lua_theme);
-                crate::theme::set_theme(t);
-                "Custom (theme.lua)".to_string()
-            } else if name == "default" || name.is_empty() {
+            if is_default_theme_alias(name) {
                 // 'default' or empty → Pinel Blueberry Dark
                 let t = crate::theme::pinel_blueberry_dark_theme();
                 crate::theme::set_theme(t);
                 "Pinel Blueberry Dark".to_string()
+            } else if let Some((t, warnings)) = crate::config::theme_manager::load_named_theme(name)
+            {
+                // Built-in, user theme from ~/.config/pinel/themes, or theme.lua
+                crate::theme::set_theme(t);
+                startup_problems.extend(warnings);
+                name.clone()
             } else {
-                let found = crate::theme::BUILTIN_THEMES.iter().find(|&&t| t == name.as_str());
-                if let Some(&theme_name) = found {
-                    let t = crate::theme::builtin_theme(theme_name);
-                    crate::theme::set_theme(t);
-                    theme_name.to_string()
-                } else {
-                    // Unknown theme name → fall back to Blueberry Dark
-                    let t = crate::theme::builtin_theme("Pinel Blueberry Dark");
-                    crate::theme::set_theme(t);
-                    "Pinel Blueberry Dark".to_string()
-                }
+                // Unknown theme name (e.g. a deleted user theme) → Blueberry Dark
+                startup_problems.push(format!(
+                    "theme \"{name}\" wasn't found, so Pinel Blueberry Dark is used instead"
+                ));
+                let t = crate::theme::builtin_theme("Pinel Blueberry Dark");
+                crate::theme::set_theme(t);
+                "Pinel Blueberry Dark".to_string()
             }
         };
 
@@ -554,6 +631,14 @@ impl Default for App {
             editor_preferences,
             active_theme_name,
             theme_dropdown_open: false,
+            theme_names: crate::config::theme_manager::available_theme_names().0,
+            theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
+            last_theme_problem: None,
+            system_appearance: None,
+            script_runtime: None,
+            pending_script_runs: Vec::new(),
+            script_run_budget: SCRIPT_RUN_BUDGET,
+            script_option_overrides: Vec::new(),
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -598,42 +683,10 @@ impl Default for App {
             developer_panel_visible: false,
         };
 
-        let startup_script = scripting::load_startup_script();
-        #[cfg(not(feature = "unstable-comet"))]
-        let _ = (
-            &startup_script.path,
-            &startup_script.source,
-            &startup_script.error,
-        );
-        #[cfg(feature = "unstable-comet")]
-        {
-            app.push_developer_log(format!(
-                "startup lua path: {}",
-                startup_script.path.display()
-            ));
+        startup_problems.extend(app.run_init_script());
 
-            match &startup_script.source {
-                Some(source) => {
-                    app.push_developer_log("startup lua source begin".to_string());
-                    for line in source.lines() {
-                        app.push_developer_log(format!("lua> {line}"));
-                    }
-                    app.push_developer_log("startup lua source end".to_string());
-                },
-                None => {
-                    app.push_developer_log("startup lua source not found".to_string());
-                },
-            }
-
-            if let Some(error) = &startup_script.error {
-                app.push_developer_log(format!("startup lua error: {error}"));
-            }
-        }
-
-        for command in startup_script.commands {
-            #[cfg(feature = "unstable-comet")]
-            app.push_developer_log(format!("startup lua command: {:?}", command));
-            app.apply_editor_command(command);
+        if let Some(message) = config_problems_message(&startup_problems) {
+            app.notification = Some(Notification::error(message));
         }
 
         app
@@ -734,6 +787,312 @@ impl App {
         editor.set_vim_status_line_visible(false);
 
         editor
+    }
+
+    /// Whether the active theme comes from a file the user can edit:
+    /// `theme.lua` or a user theme. Those get reloaded when saved.
+    pub(super) fn active_theme_is_file_theme(&self) -> bool {
+        theme_name_is_file_theme(&self.active_theme_name)
+    }
+
+    /// Reloads the active theme if a theme file changed since last checked.
+    ///
+    /// A file that fails to run keeps the previous theme and shows the error;
+    /// a clean reload clears the error shown by the previous attempt.
+    pub(super) fn reload_theme_if_changed(&mut self) {
+        let fingerprint = crate::config::theme_manager::theme_files_fingerprint();
+        if fingerprint == self.theme_files_fingerprint {
+            return;
+        }
+        self.theme_files_fingerprint = fingerprint;
+        if !self.active_theme_is_file_theme() {
+            return;
+        }
+
+        let Some(loaded) =
+            crate::config::theme_manager::load_named_theme_checked(&self.active_theme_name)
+        else {
+            self.show_theme_problem(vec![format!(
+                "theme \"{}\" is gone; keeping the current colours",
+                self.active_theme_name
+            )]);
+            return;
+        };
+
+        if !loaded.broken {
+            crate::theme::set_theme(loaded.colors);
+            self.apply_editor_theme_to_tabs();
+        }
+        if loaded.warnings.is_empty() {
+            if self.last_theme_problem.is_some()
+                && self.notification.as_ref().map(|n| &n.message)
+                    == self.last_theme_problem.as_ref()
+            {
+                self.notification = None;
+            }
+            self.last_theme_problem = None;
+        } else {
+            self.show_theme_problem(loaded.warnings);
+        }
+    }
+
+    fn show_theme_problem(&mut self, problems: Vec<String>) {
+        if let Some(message) = config_problems_message(&problems) {
+            self.last_theme_problem = Some(message.clone());
+            self.notification = Some(Notification::error(message));
+        }
+    }
+
+    /// Runs `init.lua` in a new Lua runtime, replacing any previous one, and
+    /// applies the commands it queued. Returns problems to show the user.
+    pub(super) fn run_init_script(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        let startup_script = scripting::load_startup_script(&self.editor_preferences);
+        // Only the unstable-comet developer log reads these.
+        #[cfg(not(feature = "unstable-comet"))]
+        let _ = (&startup_script.path, &startup_script.source);
+
+        #[cfg(feature = "unstable-comet")]
+        {
+            self.push_developer_log(format!(
+                "startup lua path: {}",
+                startup_script.path.display()
+            ));
+            match &startup_script.source {
+                Some(source) => {
+                    self.push_developer_log("startup lua source begin".to_string());
+                    for line in source.lines() {
+                        self.push_developer_log(format!("lua> {line}"));
+                    }
+                    self.push_developer_log("startup lua source end".to_string());
+                },
+                None => self.push_developer_log("startup lua source not found".to_string()),
+            }
+            if let Some(error) = &startup_script.error {
+                self.push_developer_log(format!("startup lua error: {error}"));
+            }
+        }
+
+        if let Some(error) = &startup_script.error {
+            problems.push(error.clone());
+        }
+
+        for command in startup_script.commands {
+            #[cfg(feature = "unstable-comet")]
+            self.push_developer_log(format!("startup lua command: {:?}", command));
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(format!("init.lua: {err}"));
+            }
+        }
+
+        self.script_runtime = startup_script.runtime;
+        let user_commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::user_commands)
+            .unwrap_or_default()
+            .into_iter()
+            .map(
+                |(name, description)| crate::features::command_palette::Command {
+                    name,
+                    description,
+                },
+            )
+            .collect();
+        self.command_palette.set_user_commands(user_commands);
+        scripting::keymap::publish(
+            self.script_runtime
+                .as_ref()
+                .map(scripting::ScriptRuntime::user_keymap)
+                .unwrap_or_default(),
+        );
+        problems
+    }
+
+    /// Runs the `pinel.keymap` binding at `index`: a command, or a Lua
+    /// function whose queued commands are then applied.
+    pub(super) fn run_keymap_binding(&mut self, index: usize) -> iced::Task<Message> {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_binding(index) {
+            Ok(scripting::BindingOutcome::RunCommand(name)) => self.execute_palette_command(&name),
+            Ok(scripting::BindingOutcome::Ran) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Err(err) => {
+                // Anything queued before the error still applies.
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the command registered as `name` with `pinel.commands.register`.
+    pub(super) fn run_user_command(&mut self, name: &str) -> iced::Task<Message> {
+        let Some(runtime) = &self.script_runtime else {
+            return iced::Task::none();
+        };
+        match runtime.run_user_command(name) {
+            Ok(true) => {
+                self.apply_queued_script_commands();
+                self.take_script_tasks()
+            },
+            Ok(false) => iced::Task::none(),
+            Err(err) => {
+                self.apply_queued_script_commands();
+                self.notification = Some(Notification::error(err));
+                iced::Task::none()
+            },
+        }
+    }
+
+    /// Runs the commands `pinel.commands.run` queued, returning their tasks.
+    pub(super) fn take_script_tasks(&mut self) -> iced::Task<Message> {
+        let mut tasks = Vec::new();
+        // Running one can queue more; the run budget bounds this.
+        while !self.pending_script_runs.is_empty() {
+            for name in std::mem::take(&mut self.pending_script_runs) {
+                tasks.push(self.execute_palette_command(&name));
+            }
+        }
+        iced::Task::batch(tasks)
+    }
+
+    /// Resets the `pinel.commands.run` budget at the start of a user action.
+    pub(super) fn reset_script_run_budget(&mut self) {
+        self.script_run_budget = SCRIPT_RUN_BUDGET;
+    }
+
+    /// Applies commands Lua queued since the last call, reporting problems.
+    pub(super) fn apply_queued_script_commands(&mut self) {
+        let commands = self
+            .script_runtime
+            .as_ref()
+            .map(scripting::ScriptRuntime::take_commands)
+            .unwrap_or_default();
+        let mut problems = Vec::new();
+        for command in commands {
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(err);
+            }
+        }
+        if let Some(message) = config_problems_message(&problems) {
+            self.notification = Some(Notification::error(message));
+        }
+    }
+
+    /// Preferences as they should be written to disk: without options
+    /// `init.lua` set (see [`crate::config::preferences::preferences_to_save`]).
+    pub(super) fn preferences_to_save(&self) -> crate::config::preferences::EditorPreferences {
+        crate::config::preferences::preferences_to_save(
+            &self.editor_preferences,
+            &self.script_option_overrides,
+        )
+    }
+
+    /// Writes preferences.lua, leaving out options `init.lua` set.
+    pub(super) fn save_preferences(&self) -> std::io::Result<()> {
+        prefs::save_preferences(&self.preferences_to_save())
+    }
+
+    /// Updates whatever depends on option `name` after it changed: open
+    /// editors, the terminal, or the active theme.
+    pub(super) fn apply_option_change(&mut self, name: &str) {
+        match name {
+            "font_size" | "terminal_font_size" | "medium_code_font" => {
+                self.apply_typography_to_tabs()
+            },
+            "tab_size" | "use_spaces" => self.apply_indent_style_to_tabs(),
+            "auto_indent" => self.apply_auto_indent_to_tabs(),
+            "show_whitespace" => self.apply_show_whitespace_to_tabs(),
+            "line_number_width" => self.apply_line_number_width_to_tabs(),
+            "vim_mode" => self.apply_vim_mode_to_tabs(),
+            "theme" | "follow_system_appearance" | "light_theme" | "dark_theme" => {
+                self.apply_preferred_theme()
+            },
+            // Read directly where they're used.
+            _ => {},
+        }
+    }
+
+    /// Reapplies the theme from preferences, then reruns `init.lua` in a fresh
+    /// runtime, so edits to `init.lua` take effect without restarting and
+    /// removed lines stop applying.
+    pub(super) fn reload_config(&mut self) -> iced::Task<Message> {
+        // Undo what the old init.lua set with pinel.opt, so removed lines stop
+        // applying; the new run sets them again.
+        let saved = self.preferences_to_save();
+        for o in std::mem::take(&mut self.script_option_overrides) {
+            if let Some(value) = saved.get_option(&o.name) {
+                if self.editor_preferences.set_option(&o.name, value).is_ok() {
+                    self.apply_option_change(&o.name);
+                }
+            }
+        }
+        self.apply_preferred_theme();
+        let problems = self.run_init_script();
+        self.notification = Some(match config_problems_message(&problems) {
+            Some(message) => Notification::error(message),
+            None => Notification::success("Config reloaded"),
+        });
+        self.take_script_tasks()
+    }
+
+    /// Applies the theme chosen in preferences: the light or dark theme when
+    /// following the system appearance, otherwise `theme_name`.
+    pub(super) fn apply_preferred_theme(&mut self) {
+        let prefs = &self.editor_preferences;
+        let name = match self.system_appearance {
+            Some(mode) if prefs.follow_system_appearance => {
+                prefs.theme_for_appearance(mode).to_string()
+            },
+            _ => prefs.theme_name.clone(),
+        };
+        let name = if is_default_theme_alias(&name) {
+            "Pinel Blueberry Dark".to_string()
+        } else {
+            name
+        };
+        self.apply_named_theme(&name);
+    }
+
+    /// Switches to the theme called `name` (built-in, user theme or
+    /// `theme.lua`), showing any problems. Returns `false`, leaving the theme
+    /// alone, if there's no such theme.
+    pub(super) fn apply_named_theme(&mut self, name: &str) -> bool {
+        let Some((colors, warnings)) = crate::config::theme_manager::load_named_theme(name) else {
+            self.notification = Some(Notification::error(format!(
+                "theme \"{name}\" wasn't found"
+            )));
+            return false;
+        };
+        crate::theme::set_theme(colors);
+        self.apply_editor_theme_to_tabs();
+        self.active_theme_name = name.to_string();
+        if let Some(message) = config_problems_message(&warnings) {
+            self.notification = Some(Notification::error(message));
+        }
+        true
+    }
+
+    /// Applies the light or dark theme for the current system appearance,
+    /// if following it is on and the appearance is known.
+    pub(super) fn apply_system_appearance_theme(&mut self) {
+        if !self.editor_preferences.follow_system_appearance {
+            return;
+        }
+        let Some(mode) = self.system_appearance else {
+            return;
+        };
+        let name = self.editor_preferences.theme_for_appearance(mode).to_string();
+        if name != self.active_theme_name {
+            self.apply_named_theme(&name);
+        }
     }
 
     pub(super) fn apply_editor_theme_to_tabs(&mut self) {
@@ -1079,34 +1438,30 @@ impl App {
         }
     }
 
-    pub fn apply_editor_command(&mut self, command: EditorCommand) {
+    /// Applies one command queued by `init.lua`. Returns a message for the
+    /// user when the command can't be applied (unknown theme or colour name,
+    /// invalid colour value); the editor state is left unchanged then.
+    pub fn apply_editor_command(&mut self, command: EditorCommand) -> Result<(), String> {
         match command {
             EditorCommand::UseBuiltinTheme(name) => {
+                crate::theme::check_builtin_theme_name(&name)?;
                 let new_theme = crate::theme::builtin_theme(&name);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
-                self.active_theme_name = name.clone();
-                self.editor_preferences.theme_name = name;
+                // Not saved to preferences: init.lua applies it on every start,
+                // and removing the line should stop it applying.
+                self.active_theme_name = name;
             },
             EditorCommand::SetThemeColor { name, value } => {
-                let color = match crate::theme::parse_hex_color(&value) {
-                    Ok(color) => color,
-                    Err(err) => {
-                        eprintln!("Lua theme error: {err}");
-                        return;
-                    },
-                };
+                let color = crate::theme::parse_hex_color(&value)
+                    .map_err(|err| format!("set_color(\"{name}\"): {err}"))?;
 
                 let mut current = crate::theme::theme().clone();
-                if let Err(err) = current.set_named_color(&name, color) {
-                    eprintln!("Lua theme error: {err}");
-                    return;
-                }
+                current.set_named_color(&name, color)?;
 
                 crate::theme::set_theme(current);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = "Custom (init.lua)".to_string();
-                self.editor_preferences.theme_name = "Custom (init.lua)".to_string();
             },
             EditorCommand::SetSidebarVisible(visible) => {
                 self.sidebar_visible = visible;
@@ -1114,6 +1469,81 @@ impl App {
             EditorCommand::SetSidebarWidth(width) => {
                 self.set_active_panel_width(width);
             },
+            EditorCommand::RunCommand(name) => {
+                if self.script_run_budget == 0 {
+                    return Err(format!(
+                        "pinel.commands.run(\"{name}\"): stopped after {SCRIPT_RUN_BUDGET} runs in a row; does a command run itself?"
+                    ));
+                }
+                self.script_run_budget -= 1;
+                self.pending_script_runs.push(name);
+            },
+            EditorCommand::SetOption { name, value } => {
+                let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)
+                {
+                    Some(existing) => existing.file_value.clone(),
+                    None => self
+                        .editor_preferences
+                        .get_option(&name)
+                        .ok_or_else(|| format!("unknown option {name}"))?,
+                };
+                self.editor_preferences.set_option(&name, value.clone())?;
+                self.script_option_overrides.retain(|o| o.name != name);
+                self.script_option_overrides.push(crate::config::preferences::ScriptOverride {
+                    name: name.clone(),
+                    file_value,
+                    script_value: value,
+                });
+                self.apply_option_change(&name);
+            },
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_config_problems_message_empty_is_none() {
+        assert_eq!(config_problems_message(&[]), None);
+    }
+
+    #[test]
+    fn test_config_problems_message_joins_lines() {
+        let problems = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(config_problems_message(&problems).as_deref(), Some("a\nb"));
+    }
+
+    #[test]
+    fn test_config_problems_message_caps_long_lists() {
+        let problems: Vec<String> = (1..=8).map(|n| format!("problem {n}")).collect();
+        let message = config_problems_message(&problems).unwrap_or_default();
+        assert_eq!(message.lines().count(), 6);
+        assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    #[test]
+    fn test_is_default_theme_alias() {
+        assert!(is_default_theme_alias(""));
+        assert!(is_default_theme_alias("default"));
+        assert!(is_default_theme_alias("Custom (init.lua)"));
+        assert!(!is_default_theme_alias("Nord"));
+        assert!(!is_default_theme_alias("Custom (theme.lua)"));
+    }
+
+    #[test]
+    fn test_theme_name_is_file_theme() {
+        assert!(theme_name_is_file_theme("Custom (theme.lua)"));
+        assert!(theme_name_is_file_theme("Deep Ocean"));
+        assert!(!theme_name_is_file_theme("Nord"));
+        assert!(!theme_name_is_file_theme("Custom (init.lua)"));
+    }
+
+    #[test]
+    fn test_notification_constructors_set_kind() {
+        assert_eq!(Notification::success("ok").kind, NotificationKind::Success);
+        assert_eq!(Notification::error("bad").kind, NotificationKind::Error);
     }
 }

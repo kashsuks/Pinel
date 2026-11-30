@@ -357,8 +357,6 @@ impl App {
     pub(super) fn view_settings_preferences(&self) -> Element<'_, Message> {
         use iced::widget::Space;
 
-        use crate::theme::BUILTIN_THEMES;
-
         let heading = text("Preferences").size(18).color(theme().text_primary);
         let desc = text("Configure editor behavior, formatting, and appearance.")
             .size(TEXT_SM)
@@ -713,11 +711,7 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Center);
 
-        let all_themes: Vec<&str> = {
-            let mut v: Vec<&str> = BUILTIN_THEMES.to_vec();
-            v.push("Custom (theme.lua)");
-            v
-        };
+        let all_themes: Vec<&str> = self.theme_names.iter().map(String::as_str).collect();
 
         let dropdown_trigger = button(
             row![
@@ -759,12 +753,12 @@ impl App {
             for name in &all_themes {
                 let is_active = self.active_theme_name == *name;
                 let item_color = if is_active {
-                    ACCENT_PURPLE
+                    theme().accent
                 } else {
                     theme().text_muted
                 };
                 let item_bg = if is_active {
-                    Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.15)))
+                    Some(Background::Color(theme().accent.scale_alpha(0.15)))
                 } else {
                     Some(Background::Color(theme().bg_secondary))
                 };
@@ -823,12 +817,95 @@ impl App {
         .spacing(SPACE_4)
         .align_y(iced::Alignment::Start);
 
+        let follow_system = self.editor_preferences.follow_system_appearance;
+        let follow_system_row = row![
+            column![
+                text("Match System Appearance").size(TEXT_MD).color(theme().text_muted),
+                text("Switch between a light and a dark theme with your system")
+                    .size(TEXT_XS)
+                    .color(theme().text_muted),
+            ]
+            .spacing(2)
+            .width(Length::FillPortion(2)),
+            button(
+                text(if follow_system {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                })
+                .size(TEXT_MD)
+                .color(theme().text_primary)
+            )
+            .on_press(Message::SettingsToggleFollowSystemAppearance)
+            .style(|_theme, _status| button::Style {
+                background: Some(Background::Color(theme().bg_secondary)),
+                border: iced::Border {
+                    color: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                text_color: theme().text_primary,
+                ..Default::default()
+            })
+            .padding(SETTINGS_CONTROL_PADDING),
+        ]
+        .spacing(SPACE_4)
+        .align_y(iced::Alignment::Center);
+
+        let appearance_picker = |label: &'static str,
+                                 hint: &'static str,
+                                 selected: &str,
+                                 on_select: fn(String) -> Message|
+         -> Element<'_, Message> {
+            row![
+                column![
+                    text(label).size(TEXT_MD).color(theme().text_muted),
+                    text(hint).size(TEXT_XS).color(theme().text_muted),
+                ]
+                .spacing(2)
+                .width(Length::FillPortion(2)),
+                iced::widget::pick_list(
+                    self.theme_names.clone(),
+                    Some(selected.to_string()),
+                    on_select,
+                )
+                .text_size(TEXT_MD)
+                .width(Length::Fixed(220.0)),
+            ]
+            .spacing(SPACE_4)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+
+        // While following the system, the light/dark pair replaces the single
+        // theme choice so it's clear which setting is in control.
+        let theme_choice: Element<'_, Message> = if follow_system {
+            column![
+                appearance_picker(
+                    "Light Theme",
+                    "Used when the system is in light mode",
+                    &self.editor_preferences.light_theme_name,
+                    Message::SettingsSelectLightTheme,
+                ),
+                appearance_picker(
+                    "Dark Theme",
+                    "Used when the system is in dark mode",
+                    &self.editor_preferences.dark_theme_name,
+                    Message::SettingsSelectDarkTheme,
+                ),
+            ]
+            .spacing(SPACE_3)
+            .into()
+        } else {
+            theme_row.into()
+        };
+
         let save_btn = button(text("Save Preferences").size(TEXT_MD).color(theme().text_primary))
             .on_press(Message::SettingsSavePreferences)
             .style(|_theme, _status| button::Style {
-                background: Some(Background::Color(ACCENT_PURPLE.scale_alpha(0.2))),
+                background: Some(Background::Color(theme().accent.scale_alpha(0.2))),
                 border: iced::Border {
-                    color: ACCENT_PURPLE.scale_alpha(0.4),
+                    color: theme().accent.scale_alpha(0.4),
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -931,7 +1008,14 @@ impl App {
                     ..Default::default()
                 }
             ),
-            theme_row,
+            follow_system_row,
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                |_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
+                    ..Default::default()
+                }
+            ),
+            theme_choice,
             container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
                 |_theme| container::Style {
                     background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.03))),
@@ -1269,7 +1353,7 @@ impl App {
                     let colors = theme();
                     container::Style {
                         background: Some(Background::Color(if on {
-                            crate::theme::ACCENT_PURPLE
+                            theme().accent
                         } else {
                             colors.bg_hover
                         })),
@@ -1320,17 +1404,12 @@ impl App {
             .map(|&name| {
                 let is_selected = self.startup_selected_theme == name;
                 let accent = if is_selected {
-                    crate::theme::ACCENT_PURPLE
+                    theme().accent
                 } else {
                     Color::from_rgba(1.0, 1.0, 1.0, 0.0)
                 };
                 let bg = if is_selected {
-                    Color::from_rgba(
-                        crate::theme::ACCENT_PURPLE.r,
-                        crate::theme::ACCENT_PURPLE.g,
-                        crate::theme::ACCENT_PURPLE.b,
-                        0.15,
-                    )
+                    Color::from_rgba(theme().accent.r, theme().accent.g, theme().accent.b, 0.15)
                 } else {
                     Color::from_rgba(1.0, 1.0, 1.0, 0.04)
                 };
@@ -1343,7 +1422,7 @@ impl App {
                         })
                         .size(TEXT_XS)
                         .color(if is_selected {
-                            crate::theme::ACCENT_PURPLE
+                            theme().accent
                         } else {
                             theme().text_muted
                         }),
@@ -1394,7 +1473,7 @@ impl App {
             |label: &'static str, selected: bool, msg: Message| -> iced::Element<'_, Message> {
                 iced::widget::button(
                     container(text(label).size(TEXT_MD).color(if selected {
-                        BG_BASE
+                        theme().on_accent
                     } else {
                         theme().text_muted
                     }))
@@ -1403,7 +1482,7 @@ impl App {
                 .on_press(msg)
                 .style(move |_t, status| {
                     let background = if selected {
-                        Some(Background::Color(crate::theme::ACCENT_PURPLE))
+                        Some(Background::Color(theme().accent))
                     } else if matches!(status, iced::widget::button::Status::Hovered) {
                         Some(Background::Color(theme().bg_hover))
                     } else {
@@ -1459,30 +1538,34 @@ impl App {
         ]
         .spacing(SPACE_2);
 
-        // dark text on the light accent, like the vim pill in the status bar
-        let continue_btn = iced::widget::button(text("Get Started →").size(14).color(BG_BASE))
-            .on_press(Message::StartupPageDone)
-            .style(|_t, status| iced::widget::button::Style {
-                background: Some(Background::Color(
-                    if matches!(status, iced::widget::button::Status::Hovered) {
-                        crate::theme::ACCENT_SOFT_BLUE
-                    } else {
-                        crate::theme::ACCENT_PURPLE
+        // text colour picked for contrast with the theme accent
+        let continue_btn =
+            iced::widget::button(text("Get Started →").size(14).color(theme().on_accent))
+                .on_press(Message::StartupPageDone)
+                .style(|_t, status| iced::widget::button::Style {
+                    background: Some(Background::Color(
+                        if matches!(status, iced::widget::button::Status::Hovered) {
+                            Color {
+                                a: 0.85,
+                                ..theme().accent
+                            }
+                        } else {
+                            theme().accent
+                        },
+                    )),
+                    border: iced::Border {
+                        radius: 8.0.into(),
+                        ..Default::default()
                     },
-                )),
-                border: iced::Border {
-                    radius: 8.0.into(),
+                    text_color: theme().on_accent,
                     ..Default::default()
-                },
-                text_color: BG_BASE,
-                ..Default::default()
-            })
-            .padding(iced::Padding {
-                top: SPACE_3,
-                right: 32.0,
-                bottom: SPACE_3,
-                left: 32.0,
-            });
+                })
+                .padding(iced::Padding {
+                    top: SPACE_3,
+                    right: 32.0,
+                    bottom: SPACE_3,
+                    left: 32.0,
+                });
 
         let left_content = column![
             text("Welcome to Pinel").size(28).color(theme().text_primary),
