@@ -365,6 +365,8 @@ pub struct App {
     last_theme_problem: Option<String>,
     /// The operating system's appearance, once known.
     system_appearance: Option<iced::theme::Mode>,
+    /// Lua runtime `init.lua` ran in, kept for the session.
+    script_runtime: Option<scripting::ScriptRuntime>,
 
     wakatime: WakaTimeConfig,
     wakatime_key_visible: bool,
@@ -413,6 +415,13 @@ pub struct App {
     developer_panel_visible: bool,
 }
 
+/// Saved theme names that mean "the default theme": empty, `default`, and
+/// `Custom (init.lua)`, which older versions saved when `init.lua` set a
+/// colour. `init.lua` reapplies its colours at startup anyway.
+pub(crate) fn is_default_theme_alias(name: &str) -> bool {
+    name.is_empty() || name == "default" || name == "Custom (init.lua)"
+}
+
 /// Whether `name` is a theme that comes from an editable file (`theme.lua`
 /// or a user theme), rather than a built-in theme or `init.lua` overrides.
 pub(crate) fn theme_name_is_file_theme(name: &str) -> bool {
@@ -440,7 +449,7 @@ impl Default for App {
         let mut startup_problems: Vec<String> = Vec::new();
         let active_theme_name = {
             let name = &editor_preferences.theme_name;
-            if name == "default" || name.is_empty() {
+            if is_default_theme_alias(name) {
                 // 'default' or empty → Pinel Blueberry Dark
                 let t = crate::theme::pinel_blueberry_dark_theme();
                 crate::theme::set_theme(t);
@@ -611,6 +620,7 @@ impl Default for App {
             theme_files_fingerprint: crate::config::theme_manager::theme_files_fingerprint(),
             last_theme_problem: None,
             system_appearance: None,
+            script_runtime: None,
 
             wakatime: wakatime::load(),
             wakatime_key_visible: false,
@@ -655,49 +665,7 @@ impl Default for App {
             developer_panel_visible: false,
         };
 
-        let startup_script = scripting::load_startup_script();
-        #[cfg(not(feature = "unstable-comet"))]
-        let _ = (
-            &startup_script.path,
-            &startup_script.source,
-            &startup_script.error,
-        );
-        #[cfg(feature = "unstable-comet")]
-        {
-            app.push_developer_log(format!(
-                "startup lua path: {}",
-                startup_script.path.display()
-            ));
-
-            match &startup_script.source {
-                Some(source) => {
-                    app.push_developer_log("startup lua source begin".to_string());
-                    for line in source.lines() {
-                        app.push_developer_log(format!("lua> {line}"));
-                    }
-                    app.push_developer_log("startup lua source end".to_string());
-                },
-                None => {
-                    app.push_developer_log("startup lua source not found".to_string());
-                },
-            }
-
-            if let Some(error) = &startup_script.error {
-                app.push_developer_log(format!("startup lua error: {error}"));
-            }
-        }
-
-        if let Some(error) = &startup_script.error {
-            startup_problems.push(error.clone());
-        }
-
-        for command in startup_script.commands {
-            #[cfg(feature = "unstable-comet")]
-            app.push_developer_log(format!("startup lua command: {:?}", command));
-            if let Err(err) = app.apply_editor_command(command) {
-                startup_problems.push(format!("init.lua: {err}"));
-            }
-        }
+        startup_problems.extend(app.run_init_script());
 
         if let Some(message) = config_problems_message(&startup_problems) {
             app.notification = Some(Notification::error(message));
@@ -855,6 +823,82 @@ impl App {
             self.last_theme_problem = Some(message.clone());
             self.notification = Some(Notification::error(message));
         }
+    }
+
+    /// Runs `init.lua` in a new Lua runtime, replacing any previous one, and
+    /// applies the commands it queued. Returns problems to show the user.
+    pub(super) fn run_init_script(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let startup_script = scripting::load_startup_script();
+        // Only the unstable-comet developer log reads these.
+        #[cfg(not(feature = "unstable-comet"))]
+        let _ = (&startup_script.path, &startup_script.source);
+
+        #[cfg(feature = "unstable-comet")]
+        {
+            self.push_developer_log(format!(
+                "startup lua path: {}",
+                startup_script.path.display()
+            ));
+            match &startup_script.source {
+                Some(source) => {
+                    self.push_developer_log("startup lua source begin".to_string());
+                    for line in source.lines() {
+                        self.push_developer_log(format!("lua> {line}"));
+                    }
+                    self.push_developer_log("startup lua source end".to_string());
+                },
+                None => self.push_developer_log("startup lua source not found".to_string()),
+            }
+            if let Some(error) = &startup_script.error {
+                self.push_developer_log(format!("startup lua error: {error}"));
+            }
+        }
+
+        if let Some(error) = &startup_script.error {
+            problems.push(error.clone());
+        }
+
+        for command in startup_script.commands {
+            #[cfg(feature = "unstable-comet")]
+            self.push_developer_log(format!("startup lua command: {:?}", command));
+            if let Err(err) = self.apply_editor_command(command) {
+                problems.push(format!("init.lua: {err}"));
+            }
+        }
+
+        self.script_runtime = startup_script.runtime;
+        problems
+    }
+
+    /// Reapplies the theme from preferences, then reruns `init.lua` in a fresh
+    /// runtime, so edits to `init.lua` take effect without restarting and
+    /// removed lines stop applying.
+    pub(super) fn reload_config(&mut self) {
+        self.apply_preferred_theme();
+        let problems = self.run_init_script();
+        self.notification = Some(match config_problems_message(&problems) {
+            Some(message) => Notification::error(message),
+            None => Notification::success("Config reloaded"),
+        });
+    }
+
+    /// Applies the theme chosen in preferences: the light or dark theme when
+    /// following the system appearance, otherwise `theme_name`.
+    pub(super) fn apply_preferred_theme(&mut self) {
+        let prefs = &self.editor_preferences;
+        let name = match self.system_appearance {
+            Some(mode) if prefs.follow_system_appearance => {
+                prefs.theme_for_appearance(mode).to_string()
+            },
+            _ => prefs.theme_name.clone(),
+        };
+        let name = if is_default_theme_alias(&name) {
+            "Pinel Blueberry Dark".to_string()
+        } else {
+            name
+        };
+        self.apply_named_theme(&name);
     }
 
     /// Switches to the theme called `name` (built-in, user theme or
@@ -1244,8 +1288,9 @@ impl App {
                 let new_theme = crate::theme::builtin_theme(&name);
                 crate::theme::set_theme(new_theme);
                 self.apply_editor_theme_to_tabs();
-                self.active_theme_name = name.clone();
-                self.editor_preferences.theme_name = name;
+                // Not saved to preferences: init.lua applies it on every start,
+                // and removing the line should stop it applying.
+                self.active_theme_name = name;
             },
             EditorCommand::SetThemeColor { name, value } => {
                 let color = crate::theme::parse_hex_color(&value)
@@ -1257,7 +1302,6 @@ impl App {
                 crate::theme::set_theme(current);
                 self.apply_editor_theme_to_tabs();
                 self.active_theme_name = "Custom (init.lua)".to_string();
-                self.editor_preferences.theme_name = "Custom (init.lua)".to_string();
             },
             EditorCommand::SetSidebarVisible(visible) => {
                 self.sidebar_visible = visible;
@@ -1291,6 +1335,15 @@ mod tests {
         let message = config_problems_message(&problems).unwrap_or_default();
         assert_eq!(message.lines().count(), 6);
         assert!(message.ends_with("…and 3 more"), "{message}");
+    }
+
+    #[test]
+    fn test_is_default_theme_alias() {
+        assert!(is_default_theme_alias(""));
+        assert!(is_default_theme_alias("default"));
+        assert!(is_default_theme_alias("Custom (init.lua)"));
+        assert!(!is_default_theme_alias("Nord"));
+        assert!(!is_default_theme_alias("Custom (theme.lua)"));
     }
 
     #[test]

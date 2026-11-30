@@ -77,6 +77,10 @@ impl CommandPalette {
                     .to_string(),
             },
             Command {
+                name: "Reload Config".to_string(),
+                description: "Rerun init.lua and reapply your theme".to_string(),
+            },
+            Command {
                 name: "Go to Definition".to_string(),
                 description: "Jump to where the symbol under the cursor is defined (F12)"
                     .to_string(),

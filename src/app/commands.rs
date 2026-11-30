@@ -85,6 +85,9 @@ impl App {
             "Render Markdown" => {
                 return iced::Task::perform(async {}, |_| Message::PreviewMarkdown);
             },
+            "Reload Config" => {
+                self.reload_config();
+            },
             "Go to Definition" => {
                 return iced::Task::perform(async {}, |_| Message::GoToDefinition);
             },
