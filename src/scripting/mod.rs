@@ -9,6 +9,8 @@ use std::{
 
 use mlua::{HookTriggers, Lua, LuaOptions, Result as LuaResult, StdLib, Value, VmState};
 
+use crate::config::preferences::OptionValue;
+
 /// Instructions a restricted script may run before it's stopped, so a loop
 /// in a config file can't freeze Pinel.
 pub const RESTRICTED_INSTRUCTION_LIMIT: u64 = 50_000_000;
@@ -68,9 +70,17 @@ pub fn restricted_lua() -> LuaResult<Lua> {
 #[derive(Debug, Clone)]
 pub enum EditorCommand {
     UseBuiltinTheme(String),
-    SetThemeColor { name: String, value: String },
+    SetThemeColor {
+        name: String,
+        value: String,
+    },
     SetSidebarVisible(bool),
     SetSidebarWidth(f32),
+    /// `pinel.opt.<name> = value`, already checked against the option's spec.
+    SetOption {
+        name: String,
+        value: crate::config::preferences::OptionValue,
+    },
 }
 
 /// The result of loading `init.lua` at startup or on reload.
@@ -89,6 +99,9 @@ pub struct StartupScriptLoad {
 /// Commands queued by Lua, waiting for the app to apply them.
 type CommandQueue = Arc<Mutex<Vec<EditorCommand>>>;
 
+/// Current option values, as `pinel.opt` reads them.
+type OptionSnapshot = Arc<Mutex<Vec<(&'static str, OptionValue)>>>;
+
 /// The Lua runtime for the user's `init.lua`, kept for the whole session.
 ///
 /// The `pinel.*` API queues [`EditorCommand`]s, which the app takes with
@@ -101,6 +114,7 @@ type CommandQueue = Arc<Mutex<Vec<EditorCommand>>>;
 pub struct ScriptRuntime {
     lua: Lua,
     queue: CommandQueue,
+    options: OptionSnapshot,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -114,8 +128,19 @@ impl ScriptRuntime {
     pub fn new() -> Result<Self, String> {
         let lua = Lua::new();
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
-        install_api(&lua, &queue).map_err(|e| lua_error_message(&e))?;
-        Ok(Self { lua, queue })
+        let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
+        install_api(&lua, &queue, &options).map_err(|e| lua_error_message(&e))?;
+        Ok(Self {
+            lua,
+            queue,
+            options,
+        })
+    }
+
+    /// Sets the option values `pinel.opt` reads, e.g. from preferences
+    /// before running `init.lua`.
+    pub fn set_options(&self, snapshot: Vec<(&'static str, OptionValue)>) {
+        *self.options.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
     }
 
     /// Runs `source`, naming it `chunk_name` in error messages.
@@ -153,9 +178,110 @@ where
     table.set(name, f)
 }
 
+/// Installs `pinel.opt`: reading an option returns its current value,
+/// assigning checks the type and range (raising a Lua error with the line
+/// number if wrong) and queues [`EditorCommand::SetOption`].
+fn install_opt(
+    lua: &Lua,
+    pinel: &mlua::Table,
+    queue: &CommandQueue,
+    options: &OptionSnapshot,
+) -> LuaResult<()> {
+    let opt = lua.create_table()?;
+    let meta = lua.create_table()?;
+
+    let read = Arc::clone(options);
+    meta.set(
+        "__index",
+        lua.create_function(move |lua, (_, name): (mlua::Table, String)| {
+            let spec = lookup_option(lua, &name)?;
+            let snapshot = read.lock().unwrap_or_else(|e| e.into_inner());
+            let value = snapshot.iter().find(|(n, _)| *n == spec.name).map(|(_, v)| v.clone());
+            match value {
+                Some(OptionValue::Bool(b)) => Ok(Value::Boolean(b)),
+                Some(OptionValue::Number(n)) => Ok(Value::Number(n)),
+                Some(OptionValue::Text(t)) => Ok(Value::String(lua.create_string(&t)?)),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    let write = Arc::clone(options);
+    let queue = Arc::clone(queue);
+    meta.set(
+        "__newindex",
+        lua.create_function(move |lua, (_, name, value): (mlua::Table, String, Value)| {
+            let spec = lookup_option(lua, &name)?;
+            let value = match value {
+                Value::Boolean(b) => OptionValue::Bool(b),
+                Value::Integer(i) => OptionValue::Number(i as f64),
+                Value::Number(n) => OptionValue::Number(n),
+                Value::String(s) => OptionValue::Text(s.to_str()?.to_string()),
+                other => {
+                    return Err(located_error(
+                        lua,
+                        format!("{} can't be set to a {}", spec.name, other.type_name()),
+                    ))
+                },
+            };
+            spec.check(&value).map_err(|e| located_error(lua, e))?;
+
+            let mut snapshot = write.lock().unwrap_or_else(|e| e.into_inner());
+            match snapshot.iter_mut().find(|(n, _)| *n == spec.name) {
+                Some((_, slot)) => *slot = value.clone(),
+                None => snapshot.push((spec.name, value.clone())),
+            }
+            queue.lock().unwrap_or_else(|e| e.into_inner()).push(EditorCommand::SetOption {
+                name: spec.name.to_string(),
+                value,
+            });
+            Ok(())
+        })?,
+    )?;
+
+    opt.set_metatable(Some(meta));
+    pinel.set("opt", opt)
+}
+
+/// A Lua error for `message`, prefixed with the calling Lua code's
+/// `file:line:` like `error(message, 2)` would, so mistakes in `init.lua`
+/// point at the right line.
+fn located_error(lua: &Lua, message: impl std::fmt::Display) -> mlua::Error {
+    let location = (1..4).find_map(|level| {
+        let frame = lua.inspect_stack(level)?;
+        let line = frame.curr_line();
+        let src = frame.source().short_src.map(|s| s.into_owned())?;
+        (line > 0).then(|| format!("{src}:{line}: "))
+    });
+    mlua::Error::runtime(format!("{}{message}", location.unwrap_or_default()))
+}
+
+/// The spec for option `name`, or a Lua error suggesting the closest name.
+fn lookup_option(
+    lua: &Lua,
+    name: &str,
+) -> LuaResult<&'static crate::config::preferences::OptionSpec> {
+    use crate::config::preferences::{option_spec, OPTIONS};
+    option_spec(name).ok_or_else(|| {
+        let guess = OPTIONS
+            .iter()
+            .map(|o| (crate::theme::edit_distance(name, o.name), o.name))
+            .filter(|(d, _)| *d <= 3)
+            .min_by_key(|(d, _)| *d);
+        located_error(
+            lua,
+            match guess {
+                Some((_, guess)) => format!("unknown option {name} (did you mean {guess}?)"),
+                None => format!("unknown option {name}"),
+            },
+        )
+    })
+}
+
 /// Installs the global `pinel` table.
-fn install_api(lua: &Lua, queue: &CommandQueue) -> LuaResult<()> {
+fn install_api(lua: &Lua, queue: &CommandQueue, options: &OptionSnapshot) -> LuaResult<()> {
     let pinel = lua.create_table()?;
+    install_opt(lua, &pinel, queue, options)?;
     let theme = lua.create_table()?;
     let ui = lua.create_table()?;
 
@@ -198,17 +324,22 @@ pub fn startup_script_path() -> PathBuf {
     crate::config::theme_manager::get_config_dir().join("init.lua")
 }
 
-/// Loads `init.lua` into a new runtime.
-pub fn load_startup_script() -> StartupScriptLoad {
-    load_script_from(startup_script_path())
+/// Loads `init.lua` into a new runtime, with `pinel.opt` reading `prefs`.
+pub fn load_startup_script(
+    prefs: &crate::config::preferences::EditorPreferences,
+) -> StartupScriptLoad {
+    load_script_from(startup_script_path(), prefs.option_snapshot())
 }
 
 /// Reads the script at `path` and runs it in a new runtime. A missing file
 /// gives a runtime with no commands and no error, so later API calls (and a
 /// reload after the file is created) still have somewhere to run.
-fn load_script_from(path: PathBuf) -> StartupScriptLoad {
+fn load_script_from(path: PathBuf, options: Vec<(&'static str, OptionValue)>) -> StartupScriptLoad {
     let runtime = match ScriptRuntime::new() {
-        Ok(runtime) => runtime,
+        Ok(runtime) => {
+            runtime.set_options(options);
+            runtime
+        },
         Err(err) => {
             return StartupScriptLoad {
                 path,
@@ -324,7 +455,7 @@ mod tests {
     fn test_load_script_from_missing_file_is_not_an_error() -> Result<(), Box<dyn std::error::Error>>
     {
         let dir = tempfile::tempdir()?;
-        let load = load_script_from(dir.path().join("init.lua"));
+        let load = load_script_from(dir.path().join("init.lua"), Vec::new());
         assert!(load.error.is_none());
         assert!(load.source.is_none());
         assert!(load.commands.is_empty());
@@ -337,9 +468,78 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("init.lua");
         fs::write(&path, "pinel.theme.use_builtin(")?;
-        let load = load_script_from(path);
+        let load = load_script_from(path, Vec::new());
         assert!(load.error.is_some());
         assert!(load.commands.is_empty());
+        Ok(())
+    }
+
+    fn runtime_with_defaults() -> Result<ScriptRuntime, String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.set_options(
+            crate::config::preferences::EditorPreferences::default().option_snapshot(),
+        );
+        Ok(runtime)
+    }
+
+    #[test]
+    fn test_opt_reads_current_values() -> Result<(), String> {
+        let runtime = runtime_with_defaults()?;
+        runtime.run(
+            r#"assert(pinel.opt.font_size == 16, "font") assert(pinel.opt.vim_mode == false, "vim")
+               assert(pinel.opt.theme == "Pinel Blueberry Dark", "theme")"#,
+            "init.lua",
+        )
+    }
+
+    #[test]
+    fn test_opt_assignment_queues_set_option_and_updates_reads() -> Result<(), String> {
+        let runtime = runtime_with_defaults()?;
+        runtime.run(
+            "pinel.opt.font_size = 18 pinel.opt.vim_mode = true assert(pinel.opt.font_size == 18)",
+            "init.lua",
+        )?;
+        let commands = runtime.take_commands();
+        assert_eq!(commands.len(), 2);
+        assert!(
+            matches!(&commands[0], EditorCommand::SetOption { name, value: OptionValue::Number(n) } if name == "font_size" && *n == 18.0)
+        );
+        assert!(
+            matches!(&commands[1], EditorCommand::SetOption { name, value: OptionValue::Bool(true) } if name == "vim_mode")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_opt_out_of_range_is_a_lua_error_with_line() -> Result<(), String> {
+        let runtime = runtime_with_defaults()?;
+        let err = runtime.run("\npinel.opt.font_size = 40", "init.lua").err().unwrap_or_default();
+        assert!(err.starts_with("init.lua:2:"), "{err}");
+        assert!(err.contains("between 12 and 24"), "{err}");
+        assert!(runtime.take_commands().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_opt_unknown_name_suggests() -> Result<(), String> {
+        let runtime = runtime_with_defaults()?;
+        let err = runtime.run("pinel.opt.fnot_size = 14", "init.lua").err().unwrap_or_default();
+        assert!(
+            err.contains("unknown option fnot_size (did you mean font_size?)"),
+            "{err}"
+        );
+        let err = runtime.run("print(pinel.opt.vim)", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("unknown option vim"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_opt_wrong_type_is_an_error() -> Result<(), String> {
+        let runtime = runtime_with_defaults()?;
+        let err = runtime.run("pinel.opt.vim_mode = 'yes'", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("vim_mode must be true or false"), "{err}");
+        let err = runtime.run("pinel.opt.theme = {}", "init.lua").err().unwrap_or_default();
+        assert!(err.contains("theme can't be set to a table"), "{err}");
         Ok(())
     }
 
@@ -371,7 +571,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("init.lua");
         fs::write(&path, "pinel.ui.show_sidebar(false)\nerror('boom')\n")?;
-        let load = load_script_from(path);
+        let load = load_script_from(path, Vec::new());
         assert_eq!(load.commands.len(), 1);
         let error = load.error.unwrap_or_default();
         assert!(error.starts_with("init.lua:2: boom"), "{error}");

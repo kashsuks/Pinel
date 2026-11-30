@@ -829,7 +829,7 @@ impl App {
     /// applies the commands it queued. Returns problems to show the user.
     pub(super) fn run_init_script(&mut self) -> Vec<String> {
         let mut problems = Vec::new();
-        let startup_script = scripting::load_startup_script();
+        let startup_script = scripting::load_startup_script(&self.editor_preferences);
         // Only the unstable-comet developer log reads these.
         #[cfg(not(feature = "unstable-comet"))]
         let _ = (&startup_script.path, &startup_script.source);
@@ -869,6 +869,26 @@ impl App {
 
         self.script_runtime = startup_script.runtime;
         problems
+    }
+
+    /// Updates whatever depends on option `name` after it changed: open
+    /// editors, the terminal, or the active theme.
+    pub(super) fn apply_option_change(&mut self, name: &str) {
+        match name {
+            "font_size" | "terminal_font_size" | "medium_code_font" => {
+                self.apply_typography_to_tabs()
+            },
+            "tab_size" | "use_spaces" => self.apply_indent_style_to_tabs(),
+            "auto_indent" => self.apply_auto_indent_to_tabs(),
+            "show_whitespace" => self.apply_show_whitespace_to_tabs(),
+            "line_number_width" => self.apply_line_number_width_to_tabs(),
+            "vim_mode" => self.apply_vim_mode_to_tabs(),
+            "theme" | "follow_system_appearance" | "light_theme" | "dark_theme" => {
+                self.apply_preferred_theme()
+            },
+            // Read directly where they're used.
+            _ => {},
+        }
     }
 
     /// Reapplies the theme from preferences, then reruns `init.lua` in a fresh
@@ -1308,6 +1328,10 @@ impl App {
             },
             EditorCommand::SetSidebarWidth(width) => {
                 self.set_active_panel_width(width);
+            },
+            EditorCommand::SetOption { name, value } => {
+                self.editor_preferences.set_option(&name, value)?;
+                self.apply_option_change(&name);
             },
         }
         Ok(())
