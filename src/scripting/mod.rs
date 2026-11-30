@@ -63,6 +63,8 @@ pub fn restricted_lua() -> LuaResult<Lua> {
     Ok(lua)
 }
 
+/// Something `init.lua` asked the editor to do. Lua calls queue these and
+/// the app applies them afterwards, so Lua never touches the UI directly.
 #[derive(Debug, Clone)]
 pub enum EditorCommand {
     UseBuiltinTheme(String),
@@ -71,25 +73,153 @@ pub enum EditorCommand {
     SetSidebarWidth(f32),
 }
 
-#[derive(Debug, Clone)]
+/// The result of loading `init.lua` at startup or on reload.
+#[derive(Debug)]
 pub struct StartupScriptLoad {
     pub path: PathBuf,
     pub source: Option<String>,
+    /// Commands queued while the script ran, including those queued before
+    /// an error stopped it.
     pub commands: Vec<EditorCommand>,
     pub error: Option<String>,
+    /// The runtime the script ran in, kept for the session.
+    pub runtime: Option<ScriptRuntime>,
 }
 
+/// Commands queued by Lua, waiting for the app to apply them.
+type CommandQueue = Arc<Mutex<Vec<EditorCommand>>>;
+
+/// The Lua runtime for the user's `init.lua`, kept for the whole session.
+///
+/// The `pinel.*` API queues [`EditorCommand`]s, which the app takes with
+/// [`ScriptRuntime::take_commands`] and applies. Keeping the runtime alive
+/// means Lua state (and, later, callbacks) survive after the script ends.
+///
+/// This runs the user's own config, so it has Lua's full standard library,
+/// like Neovim's `init.lua`. Scripts that aren't the user's own use
+/// [`restricted_lua`] instead.
+pub struct ScriptRuntime {
+    lua: Lua,
+    queue: CommandQueue,
+}
+
+impl std::fmt::Debug for ScriptRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptRuntime").finish_non_exhaustive()
+    }
+}
+
+impl ScriptRuntime {
+    /// A fresh runtime with the `pinel` API installed.
+    pub fn new() -> Result<Self, String> {
+        let lua = Lua::new();
+        let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
+        install_api(&lua, &queue).map_err(|e| lua_error_message(&e))?;
+        Ok(Self { lua, queue })
+    }
+
+    /// Runs `source`, naming it `chunk_name` in error messages.
+    pub fn run(&self, source: &str, chunk_name: &str) -> Result<(), String> {
+        self.lua
+            .load(source)
+            .set_name(format!("={chunk_name}"))
+            .exec()
+            .map_err(|e| lua_error_message(&e))
+    }
+
+    /// Takes the commands queued since the last call.
+    pub fn take_commands(&self) -> Vec<EditorCommand> {
+        std::mem::take(&mut *self.queue.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Registers `pinel.<table>.<name>` as a Lua function that queues the
+/// command `make` builds from its arguments.
+fn queue_fn<A>(
+    lua: &Lua,
+    table: &mlua::Table,
+    name: &str,
+    queue: &CommandQueue,
+    make: impl Fn(A) -> EditorCommand + 'static,
+) -> LuaResult<()>
+where
+    A: mlua::FromLuaMulti,
+{
+    let queue = Arc::clone(queue);
+    let f = lua.create_function(move |_, args: A| {
+        queue.lock().unwrap_or_else(|e| e.into_inner()).push(make(args));
+        Ok(())
+    })?;
+    table.set(name, f)
+}
+
+/// Installs the global `pinel` table.
+fn install_api(lua: &Lua, queue: &CommandQueue) -> LuaResult<()> {
+    let pinel = lua.create_table()?;
+    let theme = lua.create_table()?;
+    let ui = lua.create_table()?;
+
+    queue_fn(
+        lua,
+        &theme,
+        "use_builtin",
+        queue,
+        EditorCommand::UseBuiltinTheme,
+    )?;
+    queue_fn(
+        lua,
+        &theme,
+        "set_color",
+        queue,
+        |(name, value): (String, String)| EditorCommand::SetThemeColor { name, value },
+    )?;
+    queue_fn(
+        lua,
+        &ui,
+        "show_sidebar",
+        queue,
+        EditorCommand::SetSidebarVisible,
+    )?;
+    queue_fn(
+        lua,
+        &ui,
+        "set_sidebar_width",
+        queue,
+        EditorCommand::SetSidebarWidth,
+    )?;
+
+    pinel.set("theme", theme)?;
+    pinel.set("ui", ui)?;
+    lua.globals().set("pinel", pinel)
+}
+
+/// Path of the user's `init.lua`.
 pub fn startup_script_path() -> PathBuf {
     crate::config::theme_manager::get_config_dir().join("init.lua")
 }
 
+/// Loads `init.lua` into a new runtime.
 pub fn load_startup_script() -> StartupScriptLoad {
     load_script_from(startup_script_path())
 }
 
-/// Reads and runs the script at `path`. A missing file gives no commands and
-/// no error.
+/// Reads the script at `path` and runs it in a new runtime. A missing file
+/// gives a runtime with no commands and no error, so later API calls (and a
+/// reload after the file is created) still have somewhere to run.
 fn load_script_from(path: PathBuf) -> StartupScriptLoad {
+    let runtime = match ScriptRuntime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            return StartupScriptLoad {
+                path,
+                source: None,
+                commands: Vec::new(),
+                error: Some(format!("init.lua: couldn't start Lua: {err}")),
+                runtime: None,
+            };
+        },
+    };
+
     let source = match fs::read_to_string(&path) {
         Ok(source) => source,
         // No init.lua is the normal case, not an error.
@@ -99,6 +229,7 @@ fn load_script_from(path: PathBuf) -> StartupScriptLoad {
                 source: None,
                 commands: Vec::new(),
                 error: None,
+                runtime: Some(runtime),
             };
         },
         Err(err) => {
@@ -107,101 +238,28 @@ fn load_script_from(path: PathBuf) -> StartupScriptLoad {
                 source: None,
                 commands: Vec::new(),
                 error: Some(format!("init.lua: {err}")),
+                runtime: Some(runtime),
             };
         },
     };
 
-    match eval_script(&source) {
-        Ok(commands) => StartupScriptLoad {
-            path,
-            source: Some(source),
-            commands,
-            error: None,
-        },
-        Err(err) => StartupScriptLoad {
-            path,
-            source: Some(source),
-            commands: Vec::new(),
-            error: Some(err),
-        },
+    let error = runtime.run(&source, "init.lua").err();
+    StartupScriptLoad {
+        path,
+        commands: runtime.take_commands(),
+        source: Some(source),
+        error,
+        runtime: Some(runtime),
     }
 }
 
+/// Runs `source` as `init.lua` in a throwaway runtime and returns the
+/// commands it queued.
+#[cfg(test)]
 pub fn eval_script(source: &str) -> Result<Vec<EditorCommand>, String> {
-    let lua = Lua::new();
-    let commands = Arc::new(Mutex::new(Vec::<EditorCommand>::new()));
-
-    let pinel = lua.create_table().map_err(|e| e.to_string())?;
-    let theme = lua.create_table().map_err(|e| e.to_string())?;
-    let ui = lua.create_table().map_err(|e| e.to_string())?;
-
-    {
-        let commands = Arc::clone(&commands);
-        let f = lua
-            .create_function(move |_, name: String| -> LuaResult<()> {
-                commands
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(EditorCommand::UseBuiltinTheme(name));
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
-        theme.set("use_builtin", f).map_err(|e| e.to_string())?;
-    }
-
-    {
-        let commands = Arc::clone(&commands);
-        let f = lua
-            .create_function(move |_, (name, value): (String, String)| -> LuaResult<()> {
-                commands
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(EditorCommand::SetThemeColor { name, value });
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
-        theme.set("set_color", f).map_err(|e| e.to_string())?;
-    }
-
-    {
-        let commands = Arc::clone(&commands);
-        let f = lua
-            .create_function(move |_, visible: bool| -> LuaResult<()> {
-                commands
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(EditorCommand::SetSidebarVisible(visible));
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
-        ui.set("show_sidebar", f).map_err(|e| e.to_string())?;
-    }
-
-    {
-        let commands = Arc::clone(&commands);
-        let f = lua
-            .create_function(move |_, width: f32| -> LuaResult<()> {
-                commands
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(EditorCommand::SetSidebarWidth(width));
-                Ok(())
-            })
-            .map_err(|e| e.to_string())?;
-        ui.set("set_sidebar_width", f).map_err(|e| e.to_string())?;
-    }
-
-    pinel.set("theme", theme).map_err(|e| e.to_string())?;
-    pinel.set("ui", ui).map_err(|e| e.to_string())?;
-    lua.globals().set("pinel", pinel).map_err(|e| e.to_string())?;
-
-    lua.load(source)
-        .set_name("=init.lua")
-        .exec()
-        .map_err(|e| lua_error_message(&e))?;
-
-    let queued_commands = commands.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    Ok(queued_commands)
+    let runtime = ScriptRuntime::new()?;
+    runtime.run(source, "init.lua")?;
+    Ok(runtime.take_commands())
 }
 
 #[cfg(test)]
@@ -270,6 +328,7 @@ mod tests {
         assert!(load.error.is_none());
         assert!(load.source.is_none());
         assert!(load.commands.is_empty());
+        assert!(load.runtime.is_some());
         Ok(())
     }
 
@@ -281,6 +340,42 @@ mod tests {
         let load = load_script_from(path);
         assert!(load.error.is_some());
         assert!(load.commands.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_script_runtime_keeps_state_between_runs() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run("counter = 1", "init.lua")?;
+        runtime.run(
+            "counter = counter + 1; pinel.ui.set_sidebar_width(counter * 100)",
+            "x",
+        )?;
+        let commands = runtime.take_commands();
+        assert!(matches!(commands.as_slice(), [EditorCommand::SetSidebarWidth(w)] if *w == 200.0));
+        Ok(())
+    }
+
+    #[test]
+    fn test_script_runtime_take_commands_drains_queue() -> Result<(), String> {
+        let runtime = ScriptRuntime::new()?;
+        runtime.run("pinel.ui.show_sidebar(false)", "init.lua")?;
+        assert_eq!(runtime.take_commands().len(), 1);
+        assert!(runtime.take_commands().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_script_from_keeps_commands_queued_before_an_error(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("init.lua");
+        fs::write(&path, "pinel.ui.show_sidebar(false)\nerror('boom')\n")?;
+        let load = load_script_from(path);
+        assert_eq!(load.commands.len(), 1);
+        let error = load.error.unwrap_or_default();
+        assert!(error.starts_with("init.lua:2: boom"), "{error}");
+        assert!(load.runtime.is_some());
         Ok(())
     }
 
