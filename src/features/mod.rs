@@ -1,5 +1,6 @@
 //! Feature modules grouped under a single namespace.
 
+pub mod account_chat;
 pub mod activity_state;
 pub mod ai_client;
 pub mod breadcrumbs;

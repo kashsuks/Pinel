@@ -2284,6 +2284,9 @@ impl App {
             },
             Message::ChatModelPicked(provider, model) => {
                 if let Some(session) = self.active_chat_session_mut() {
+                    if session.provider != provider {
+                        session.backend_session = None;
+                    }
                     session.provider = provider;
                     session.model = model;
                 }
@@ -2314,6 +2317,7 @@ impl App {
                 let provider = crate::features::chat_providers::by_name(&session.provider);
                 let model = session.model.clone();
                 let history = session.messages.clone();
+                let backend_session = session.backend_session.clone();
 
                 let Some(provider) = provider.filter(|_| !model.is_empty()) else {
                     if let Some(session) = self.active_chat_session_mut() {
@@ -2324,6 +2328,23 @@ impl App {
                     self.persist_chat_sessions();
                     return iced::Task::none();
                 };
+
+                if provider.uses_account() {
+                    self.chat_sending = true;
+                    let api = provider.api;
+                    let request = crate::features::account_chat::AccountRequest {
+                        model,
+                        session: backend_session,
+                        history,
+                    };
+                    return iced::Task::perform(
+                        async move {
+                            let result = crate::features::account_chat::send(api, request).await;
+                            (session_id, result)
+                        },
+                        |(session_id, result)| Message::ChatResponseReceived(session_id, result),
+                    );
+                }
 
                 let Some(api_key) = self.provider_api_key(provider.id).map(str::to_string) else {
                     if let Some(session) = self.active_chat_session_mut() {
@@ -2346,7 +2367,11 @@ impl App {
                         let result = crate::features::ai_client::send_message(
                             provider, &api_key, &model, &history,
                         )
-                        .await;
+                        .await
+                        .map(|text| crate::features::chat::ChatReply {
+                            text,
+                            backend_session: None,
+                        });
                         (session_id, result)
                     },
                     |(session_id, result)| Message::ChatResponseReceived(session_id, result),
@@ -2356,7 +2381,10 @@ impl App {
                 self.chat_sending = false;
                 if let Some(session) = self.chat_sessions.iter_mut().find(|s| s.id == session_id) {
                     let message = match result {
-                        Ok(reply) => crate::features::chat::ChatMessage::assistant(reply),
+                        Ok(reply) => {
+                            session.backend_session = reply.backend_session;
+                            crate::features::chat::ChatMessage::assistant(reply.text)
+                        },
                         Err(error) => {
                             crate::features::chat::ChatMessage::assistant(format!("Error: {error}"))
                         },
@@ -3361,6 +3389,9 @@ impl App {
                 let Some(provider) = crate::features::chat_providers::by_id(&provider_id) else {
                     return iced::Task::none();
                 };
+                if provider.uses_account() {
+                    return self.fetch_account_models(provider);
+                }
                 let Some(api_key) = self.provider_api_key(&provider_id).map(str::to_string) else {
                     self.provider_model_state.insert(
                         provider_id,

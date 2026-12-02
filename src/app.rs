@@ -1739,8 +1739,15 @@ impl App {
             return iced::Task::none();
         };
 
-        if self.provider_model_state.contains_key(provider.id) {
-            return iced::Task::none();
+        match self.provider_model_state.get(provider.id) {
+            Some(crate::features::ai_client::ModelFetchState::Error(_))
+                if provider.uses_account() => {},
+            Some(_) => return iced::Task::none(),
+            None => {},
+        }
+
+        if provider.uses_account() {
+            return self.fetch_account_models(provider);
         }
 
         let Some(api_key) = self.provider_api_key(provider.id) else {
@@ -1765,6 +1772,25 @@ impl App {
                 let provider = crate::features::chat_providers::by_id(&provider_id)
                     .expect("provider id was resolved just before spawning this task");
                 let result = crate::features::ai_client::list_models(provider, &api_key).await;
+                (provider_id, result)
+            },
+            |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),
+        )
+    }
+
+    pub(super) fn fetch_account_models(
+        &mut self,
+        provider: &crate::features::chat_providers::ProviderInfo,
+    ) -> iced::Task<Message> {
+        let provider_id = provider.id.to_string();
+        let api = provider.api;
+        self.provider_model_state.insert(
+            provider_id.clone(),
+            crate::features::ai_client::ModelFetchState::Loading,
+        );
+        iced::Task::perform(
+            async move {
+                let result = crate::features::account_chat::list_models(api).await;
                 (provider_id, result)
             },
             |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),

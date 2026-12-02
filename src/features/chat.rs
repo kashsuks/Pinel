@@ -52,6 +52,14 @@ pub struct ChatSession {
     pub messages: Vec<ChatMessage>,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub backend_session: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatReply {
+    pub text: String,
+    pub backend_session: Option<String>,
 }
 
 impl ChatSession {
@@ -66,6 +74,7 @@ impl ChatSession {
             messages: Vec::new(),
             created_at: now,
             updated_at: now,
+            backend_session: None,
         }
     }
 
@@ -143,5 +152,14 @@ mod tests {
         assert_eq!(session.messages.len(), 2);
         assert_eq!(session.messages[0].role, ChatRole::User);
         assert_eq!(session.messages[1].role, ChatRole::Assistant);
+    }
+
+    #[test]
+    fn test_chat_session_deserialize_without_backend_session(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let json = r#"{"id":"chat-1","title":"Old","provider":"OpenAI","model":"gpt-4o","messages":[],"created_at":1,"updated_at":1}"#;
+        let session: ChatSession = serde_json::from_str(json)?;
+        assert_eq!(session.backend_session, None);
+        Ok(())
     }
 }

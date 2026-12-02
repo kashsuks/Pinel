@@ -304,7 +304,7 @@ pub enum Message {
     ChatSend,
     /// A provider replied (or failed to) to a `ChatSend` for the given
     /// session id.
-    ChatResponseReceived(String, Result<String, String>),
+    ChatResponseReceived(String, Result<crate::features::chat::ChatReply, String>),
     ChatDeleteSession(String),
     ChatRenameStart(String),
     ChatRenameInputChanged(String),
