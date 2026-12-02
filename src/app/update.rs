@@ -2107,17 +2107,7 @@ impl App {
             },
             Message::OpenUrl(url) => {
                 // the card builds these itself; refuse anything that is not a web link
-                if url.starts_with("https://") {
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&url).spawn();
-                    #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("rundll32")
-                        .arg("url.dll,FileProtocolHandler")
-                        .arg(&url)
-                        .spawn();
-                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-                }
+                crate::browser::open_https_url(&url);
                 iced::Task::none()
             },
             Message::CopyText(text) => iced::clipboard::write(text),
@@ -3348,7 +3338,12 @@ impl App {
                 self.providers_key_input =
                     self.provider_api_key(&provider_id).unwrap_or_default().to_string();
                 self.providers_key_visible = false;
-                iced::Task::none()
+                match crate::features::chat_providers::by_id(&provider_id) {
+                    Some(provider) if provider.uses_account() => {
+                        self.ensure_models_fetched(provider.name)
+                    },
+                    _ => iced::Task::none(),
+                }
             },
             Message::ProvidersApiKeyChanged(key) => {
                 self.providers_key_input = key;
@@ -3415,6 +3410,38 @@ impl App {
                     },
                     |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),
                 )
+            },
+            Message::ProvidersSignIn(provider_id) => {
+                let is_codex =
+                    crate::features::chat_providers::by_id(&provider_id).is_some_and(|p| {
+                        p.api == crate::features::chat_providers::ProviderApi::CodexAccount
+                    });
+                if !is_codex || self.providers_sign_in_pending.is_some() {
+                    return iced::Task::none();
+                }
+                self.providers_sign_in_pending = Some(provider_id.clone());
+                iced::Task::perform(
+                    async move {
+                        let result = crate::features::account_chat::codex::sign_in()
+                            .await
+                            .map_err(|e| e.to_string());
+                        (provider_id, result)
+                    },
+                    |(provider_id, result)| Message::ProviderSignInFinished(provider_id, result),
+                )
+            },
+            Message::ProviderSignInFinished(provider_id, result) => {
+                self.providers_sign_in_pending = None;
+                match result {
+                    Ok(()) => iced::Task::done(Message::ProvidersTestConnection(provider_id)),
+                    Err(error) => {
+                        self.provider_model_state.insert(
+                            provider_id,
+                            crate::features::ai_client::ModelFetchState::Error(error),
+                        );
+                        iced::Task::none()
+                    },
+                }
             },
             Message::DismissNotification => {
                 self.notification = None;

@@ -10,6 +10,7 @@
 
 use std::collections::VecDeque;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -26,6 +27,8 @@ const MAX_MODEL_PAGES: usize = 10;
 
 const CHAT_INSTRUCTIONS: &str = "You are answering in the chat panel of the Pinel code editor. \
 You cannot see the user's project. Reply in text; do not run commands or edit files.";
+
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// One running `codex app-server` and its JSON-RPC stream.
 struct AppServer {
@@ -232,6 +235,44 @@ pub async fn list_models() -> Result<Vec<String>, AccountError> {
         }
     }
     Ok(models)
+}
+
+/// Runs codexs own "Sign in with ChatGPT" flow
+pub async fn sign_in() -> Result<(), AccountError> {
+    let mut server = AppServer::start().await?;
+    let started = server.request("account/login/start", json!({ "type": "chatgpt" })).await?;
+    let login_id = started["loginId"].as_str().unwrap_or_default().to_string();
+    let Some(auth_url) = started["authUrl"].as_str() else {
+        return Err(AccountError::Process(
+            "Codex returned no sign-in URL".to_string(),
+        ));
+    };
+    if !crate::browser::open_https_url(auth_url) {
+        return Err(AccountError::Process(format!(
+            "could not open a browser; visit {auth_url} to sign in"
+        )));
+    }
+
+    let wait = async {
+        loop {
+            let message = server.next_notification().await?;
+            let params = &message["params"];
+            if message["method"] == "account/login/completed"
+                && params["loginId"] == login_id.as_str()
+            {
+                if params["success"] == true {
+                    return Ok(());
+                }
+                let reason = params["error"].as_str().unwrap_or("sign-in did not complete");
+                return Err(AccountError::SignedOut(format!(
+                    "ChatGPT sign-in failed: {reason}"
+                )));
+            }
+        }
+    };
+    tokio::time::timeout(SIGN_IN_TIMEOUT, wait).await.map_err(|_| {
+        AccountError::SignedOut("Timed out waiting for ChatGPT sign-in.".to_string())
+    })?
 }
 
 /// Sends one turn, resuming the saved thread when Codex still has it.

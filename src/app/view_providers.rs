@@ -1,7 +1,7 @@
 use iced::widget::{column, Space};
 
 use crate::features::ai_client::ModelFetchState;
-use crate::features::chat_providers::PROVIDERS;
+use crate::features::chat_providers::{ProviderApi, ProviderInfo, PROVIDERS};
 
 use super::*;
 
@@ -9,7 +9,7 @@ impl App {
     pub(super) fn view_settings_providers(&self) -> Element<'_, Message> {
         let heading = ui_text("Providers").size(18).color(theme().text_primary);
         let desc =
-            ui_text("Attach an API key for each provider you want to use from the chat tab.")
+            ui_text("Attach an API key, or sign in with a Claude or ChatGPT account, for each provider you want to use from the chat tab.")
                 .size(text_sm())
                 .color(theme().text_dim);
 
@@ -23,7 +23,14 @@ impl App {
             .iter()
             .map(|provider| {
                 let is_active = provider.id == self.providers_selected;
-                let has_key = self.provider_api_key(provider.id).is_some();
+                let has_key = if provider.uses_account() {
+                    matches!(
+                        self.provider_model_state.get(provider.id),
+                        Some(ModelFetchState::Loaded(_))
+                    )
+                } else {
+                    self.provider_api_key(provider.id).is_some()
+                };
                 let label = if has_key {
                     format!("{} ●", provider.name)
                 } else {
@@ -126,10 +133,16 @@ impl App {
 
         let actions_row = row![save_btn, test_btn, remove_btn].spacing(space_2());
 
+        let sign_in_pending =
+            self.providers_sign_in_pending.as_deref() == Some(self.providers_selected.as_str());
         let status: Element<'_, Message> = match self
             .provider_model_state
             .get(&self.providers_selected)
         {
+            _ if sign_in_pending => ui_text("Finish signing in in your browser...")
+                .size(text_sm())
+                .color(theme().text_dim)
+                .into(),
             None => Space::new().height(Length::Fixed(0.0)).into(),
             Some(ModelFetchState::Loading) => {
                 ui_text("Testing connection...").size(text_sm()).color(theme().text_dim).into()
@@ -152,18 +165,63 @@ impl App {
                 .into(),
         };
 
+        let form: Element<'_, Message> = match selected.filter(|p| p.uses_account()) {
+            Some(provider) => account_form(provider, sign_in_pending),
+            None => column![base_url_hint, key_row, actions_row].spacing(space_3()).into(),
+        };
+
         column![
             heading,
             desc,
             separator,
             row(provider_tabs).spacing(space_1()),
-            base_url_hint,
-            key_row,
-            actions_row,
+            form,
             status,
         ]
         .spacing(space_3())
         .width(Length::Fill)
         .into()
     }
+}
+
+fn account_form(provider: &ProviderInfo, sign_in_pending: bool) -> Element<'_, Message> {
+    let padding = iced::Padding {
+        top: space_2(),
+        right: space_4(),
+        bottom: space_2(),
+        left: space_4(),
+    };
+
+    let (about, sign_in): (&str, Element<'_, Message>) = match provider.api {
+        ProviderApi::CodexAccount => (
+            "Uses the Codex CLI (`codex app-server`) signed in with your ChatGPT account. Codex keeps the login; Pinel never stores its tokens. Usage counts against your ChatGPT plan's limits.",
+            button(ui_text("Sign in with ChatGPT").size(text_md()))
+                .style(tree_button_style)
+                .on_press_maybe(
+                    (!sign_in_pending).then(|| Message::ProvidersSignIn(provider.id.to_string())),
+                )
+                .padding(padding)
+                .into(),
+        ),
+        _ => (
+            "Uses the Claude Code CLI (`claude`) signed in with your Claude subscription. Claude Code keeps the login; Pinel never stores its tokens. Usage counts against your plan's limits. To sign in, run `claude auth login` in a terminal.",
+            button(ui_text("Copy Sign-in Command").size(text_md()))
+                .style(tree_button_style)
+                .on_press(Message::CopyText("claude auth login".to_string()))
+                .padding(padding)
+                .into(),
+        )
+    };
+
+    let check_btn = button(ui_text("Check Again").size(text_md()))
+        .style(tree_button_style)
+        .on_press(Message::ProvidersTestConnection(provider.id.to_string()))
+        .padding(padding);
+
+    column![
+        ui_text(about).size(text_sm()).color(theme().text_dim),
+        row![sign_in, check_btn].spacing(space_2()),
+    ]
+    .spacing(space_3())
+    .into()
 }

@@ -9,6 +9,7 @@ use iced::window;
 mod app;
 mod autocomplete;
 mod autostart;
+mod browser;
 mod cli;
 mod config;
 mod discord_rpc;

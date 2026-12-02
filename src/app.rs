@@ -332,6 +332,7 @@ pub struct App {
     providers_selected: String,
     providers_key_input: String,
     providers_key_visible: bool,
+    providers_sign_in_pending: Option<String>,
 
     last_cursor_position: iced::Point,
     context_menu: Option<crate::features::file_tree::ContextMenuTarget>,
@@ -694,6 +695,7 @@ impl Default for App {
             providers_selected: crate::features::chat_providers::PROVIDERS[0].id.to_string(),
             providers_key_input: String::new(),
             providers_key_visible: false,
+            providers_sign_in_pending: None,
 
             last_cursor_position: iced::Point::ORIGIN,
             context_menu: None,
@@ -1715,6 +1717,17 @@ impl App {
             .iter()
             .find(|c| c.provider_id == provider_id)
             .map(|c| c.api_key.as_str())
+    }
+
+    pub(super) fn has_any_chat_provider(&self) -> bool {
+        !self.provider_credentials.is_empty()
+            || crate::features::chat_providers::PROVIDERS.iter().any(|p| {
+                p.uses_account()
+                    && matches!(
+                        self.provider_model_state.get(p.id),
+                        Some(crate::features::ai_client::ModelFetchState::Loaded(_))
+                    )
+            })
     }
 
     /// Persists the current set of provider credentials to disk.
