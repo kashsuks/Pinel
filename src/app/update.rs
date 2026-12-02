@@ -2291,7 +2291,7 @@ impl App {
             },
             Message::ChatSend => {
                 let content = self.chat_input.trim().to_string();
-                if content.is_empty() || self.chat_sending {
+                if content.is_empty() || self.chat_in_flight.is_some() {
                     return iced::Task::none();
                 }
 
@@ -2320,20 +2320,21 @@ impl App {
                 };
 
                 if provider.uses_account() {
-                    self.chat_sending = true;
                     let api = provider.api;
                     let request = crate::features::account_chat::AccountRequest {
                         model,
                         session: backend_session,
                         history,
                     };
-                    return iced::Task::perform(
+                    let tracked_id = session_id.clone();
+                    let task = iced::Task::perform(
                         async move {
                             let result = crate::features::account_chat::send(api, request).await;
                             (session_id, result)
                         },
                         |(session_id, result)| Message::ChatResponseReceived(session_id, result),
                     );
+                    return self.track_chat_request(tracked_id, task);
                 }
 
                 let Some(api_key) = self.provider_api_key(provider.id).map(str::to_string) else {
@@ -2347,10 +2348,10 @@ impl App {
                     return iced::Task::none();
                 };
 
-                self.chat_sending = true;
                 let provider_id = provider.id.to_string();
+                let tracked_id = session_id.clone();
 
-                iced::Task::perform(
+                let task = iced::Task::perform(
                     async move {
                         let provider = crate::features::chat_providers::by_id(&provider_id)
                             .expect("provider id was resolved just before spawning this task");
@@ -2365,10 +2366,25 @@ impl App {
                         (session_id, result)
                     },
                     |(session_id, result)| Message::ChatResponseReceived(session_id, result),
-                )
+                );
+                self.track_chat_request(tracked_id, task)
+            },
+            Message::ChatCancel => {
+                if let Some((session_id, handle)) = self.chat_in_flight.take() {
+                    handle.abort();
+                    if let Some(session) =
+                        self.chat_sessions.iter_mut().find(|s| s.id == session_id)
+                    {
+                        session.push(crate::features::chat::ChatMessage::assistant(
+                            "Stopped before a reply arrived.",
+                        ));
+                    }
+                    self.persist_chat_sessions();
+                }
+                iced::Task::none()
             },
             Message::ChatResponseReceived(session_id, result) => {
-                self.chat_sending = false;
+                self.chat_in_flight = None;
                 if let Some(session) = self.chat_sessions.iter_mut().find(|s| s.id == session_id) {
                     let message = match result {
                         Ok(reply) => {

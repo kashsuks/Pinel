@@ -272,14 +272,18 @@ fn view_chat_conversation<'a>(
             .width(Length::Fill),
         button(
             ui_text(if sending {
-                "Sending..."
+                "Stop"
             } else {
                 "Send"
             })
             .size(text_md())
         )
         .style(tree_button_style)
-        .on_press_maybe((!sending).then_some(Message::ChatSend))
+        .on_press(if sending {
+            Message::ChatCancel
+        } else {
+            Message::ChatSend
+        })
         .padding(iced::Padding {
             top: 6.0,
             right: 10.0,

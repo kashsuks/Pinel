@@ -130,7 +130,7 @@ impl App {
                     &self.chat_model_search,
                     &self.provider_model_state,
                     &self.chat_input,
-                    self.chat_sending,
+                    self.chat_in_flight.is_some(),
                     self.has_any_chat_provider(),
                     self.chat_rename_target.as_deref(),
                     &self.chat_rename_input,

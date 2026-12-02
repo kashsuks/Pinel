@@ -322,7 +322,7 @@ pub struct App {
     chat_picker_provider: Option<String>,
     chat_model_search: String,
     chat_input: String,
-    chat_sending: bool,
+    chat_in_flight: Option<(String, iced::task::Handle)>,
     chat_rename_target: Option<String>,
     chat_rename_input: String,
     chat_rename_input_id: iced::widget::Id,
@@ -685,7 +685,7 @@ impl Default for App {
             chat_picker_provider: None,
             chat_model_search: String::new(),
             chat_input: String::new(),
-            chat_sending: false,
+            chat_in_flight: None,
             chat_rename_target: None,
             chat_rename_input: String::new(),
             chat_rename_input_id: iced::widget::Id::unique(),
@@ -1789,6 +1789,16 @@ impl App {
             },
             |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),
         )
+    }
+
+    pub(super) fn track_chat_request(
+        &mut self,
+        session_id: String,
+        task: iced::Task<Message>,
+    ) -> iced::Task<Message> {
+        let (task, handle) = task.abortable();
+        self.chat_in_flight = Some((session_id, handle));
+        task
     }
 
     pub(super) fn fetch_account_models(
