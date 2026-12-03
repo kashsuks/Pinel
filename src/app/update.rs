@@ -559,6 +559,11 @@ impl App {
             self.startup_page_open,
         );
         let task = self.update_message(message);
+        let active_chat = self
+            .active_chat_session
+            .as_ref()
+            .and_then(|id| self.chat_sessions.iter().find(|s| &s.id == id));
+        self.chat_markdown.sync(active_chat);
         let current = (
             self.active_tab,
             self.tabs.len(),

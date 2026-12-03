@@ -314,6 +314,7 @@ pub struct App {
     preview_tab_pressed_at: Option<Instant>,
 
     chat_sessions: Vec<crate::features::chat::ChatSession>,
+    chat_markdown: crate::ui::chat_panel::ChatMarkdown,
     active_chat_session: Option<String>,
     chat_model_picker_open: bool,
     /// Which provider's models are shown in the open picker's right-hand
@@ -680,6 +681,7 @@ impl Default for App {
             preview_tab_pressed_at: None,
 
             chat_sessions: crate::config::chat_store::load_sessions(None),
+            chat_markdown: crate::ui::chat_panel::ChatMarkdown::default(),
             active_chat_session: None,
             chat_model_picker_open: false,
             chat_picker_provider: None,

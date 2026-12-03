@@ -124,6 +124,7 @@ impl App {
                 ),
                 ActivePanel::Chat => crate::ui::view_chat_panel(
                     &self.chat_sessions,
+                    &self.chat_markdown,
                     self.active_chat_session.as_deref(),
                     self.chat_model_picker_open,
                     self.chat_picker_provider.as_deref(),
