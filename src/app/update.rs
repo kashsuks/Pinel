@@ -6,6 +6,7 @@ use rodio::Source;
 use super::view_tabs::scroll_editor_tabs_by;
 use super::*;
 use crate::autocomplete::engine::Autocomplete;
+use crate::features::markdown_link::PreviewLink;
 
 impl App {
     /// The directory used to refresh status for the workspace or the active standalone file.
@@ -2499,6 +2500,37 @@ impl App {
             },
             Message::MarkdownLinkClicked(uri) => {
                 self.update_message(Message::OpenUrl(uri.to_string()))
+            },
+            Message::MarkdownPreviewLinkClicked(href) => {
+                let Some(source_dir) = self
+                    .markdown_preview
+                    .as_ref()
+                    .and_then(|preview| preview.source_path.parent())
+                    .map(Path::to_path_buf)
+                else {
+                    return iced::Task::none();
+                };
+                let workspace_root = self.file_tree.as_ref().map(|tree| tree.root.clone());
+
+                match crate::features::markdown_link::classify(
+                    &href,
+                    &source_dir,
+                    workspace_root.as_deref(),
+                ) {
+                    PreviewLink::Web(url) => {
+                        if !crate::browser::open_web_link(&url) {
+                            self.notification =
+                                Some(Notification::error(format!("Can't open {url}")));
+                        }
+                        iced::Task::none()
+                    },
+                    PreviewLink::File(path) => self.update_message(Message::FileClicked(path)),
+                    PreviewLink::Anchor => iced::Task::none(),
+                    PreviewLink::Unsupported => {
+                        self.notification = Some(Notification::error(format!("Can't open {href}")));
+                        iced::Task::none()
+                    },
+                }
             },
             Message::ToggleSearch => {
                 if self.search_visible {

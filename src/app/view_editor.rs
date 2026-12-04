@@ -365,12 +365,14 @@ impl App {
 
                             let preview_panel = container(
                                 scrollable(
-                                    container(MarkWidget::new(&preview.state).style(
-                                        frostmark::Style {
-                                            text_color: Some(theme().text_primary),
-                                            ..Default::default()
-                                        },
-                                    ))
+                                    container(
+                                        MarkWidget::new(&preview.state)
+                                            .style(frostmark::Style {
+                                                text_color: Some(theme().text_primary),
+                                                ..Default::default()
+                                            })
+                                            .on_clicking_link(Message::MarkdownPreviewLinkClicked),
+                                    )
                                     .padding(space_4())
                                     .width(Length::Fill),
                                 )
