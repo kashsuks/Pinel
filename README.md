@@ -41,7 +41,7 @@ Run `pinel .` to open the current folder.
 - LSP support (Rust, Python, TS/JS, Go, Lua)
 - Git integration
 - Built-in terminal
-- AI chat (bring your own key)
+- AI chat with your own API key, or your Claude or ChatGPT account ([setup](DOCS/AI_CHAT_ACCOUNTS.md))
 - Themes and Lua config in `~/.config/pinel/`
 - Remote editing over SSH (`pinel connect user@host`)
 

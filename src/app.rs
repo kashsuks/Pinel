@@ -314,6 +314,7 @@ pub struct App {
     preview_tab_pressed_at: Option<Instant>,
 
     chat_sessions: Vec<crate::features::chat::ChatSession>,
+    chat_markdown: crate::ui::chat_panel::ChatMarkdown,
     active_chat_session: Option<String>,
     chat_model_picker_open: bool,
     /// Which provider's models are shown in the open picker's right-hand
@@ -322,7 +323,7 @@ pub struct App {
     chat_picker_provider: Option<String>,
     chat_model_search: String,
     chat_input: String,
-    chat_sending: bool,
+    chat_in_flight: Option<(String, iced::task::Handle)>,
     chat_rename_target: Option<String>,
     chat_rename_input: String,
     chat_rename_input_id: iced::widget::Id,
@@ -332,6 +333,7 @@ pub struct App {
     providers_selected: String,
     providers_key_input: String,
     providers_key_visible: bool,
+    providers_sign_in_pending: Option<String>,
 
     last_cursor_position: iced::Point,
     context_menu: Option<crate::features::file_tree::ContextMenuTarget>,
@@ -679,12 +681,13 @@ impl Default for App {
             preview_tab_pressed_at: None,
 
             chat_sessions: crate::config::chat_store::load_sessions(None),
+            chat_markdown: crate::ui::chat_panel::ChatMarkdown::default(),
             active_chat_session: None,
             chat_model_picker_open: false,
             chat_picker_provider: None,
             chat_model_search: String::new(),
             chat_input: String::new(),
-            chat_sending: false,
+            chat_in_flight: None,
             chat_rename_target: None,
             chat_rename_input: String::new(),
             chat_rename_input_id: iced::widget::Id::unique(),
@@ -694,6 +697,7 @@ impl Default for App {
             providers_selected: crate::features::chat_providers::PROVIDERS[0].id.to_string(),
             providers_key_input: String::new(),
             providers_key_visible: false,
+            providers_sign_in_pending: None,
 
             last_cursor_position: iced::Point::ORIGIN,
             context_menu: None,
@@ -1717,6 +1721,17 @@ impl App {
             .map(|c| c.api_key.as_str())
     }
 
+    pub(super) fn has_any_chat_provider(&self) -> bool {
+        !self.provider_credentials.is_empty()
+            || crate::features::chat_providers::PROVIDERS.iter().any(|p| {
+                p.uses_account()
+                    && matches!(
+                        self.provider_model_state.get(p.id),
+                        Some(crate::features::ai_client::ModelFetchState::Loaded(_))
+                    )
+            })
+    }
+
     /// Persists the current set of provider credentials to disk.
     pub(super) fn persist_provider_credentials(&self) {
         let _ = crate::config::provider_store::save(&self.provider_credentials);
@@ -1739,8 +1754,15 @@ impl App {
             return iced::Task::none();
         };
 
-        if self.provider_model_state.contains_key(provider.id) {
-            return iced::Task::none();
+        match self.provider_model_state.get(provider.id) {
+            Some(crate::features::ai_client::ModelFetchState::Error(_))
+                if provider.uses_account() => {},
+            Some(_) => return iced::Task::none(),
+            None => {},
+        }
+
+        if provider.uses_account() {
+            return self.fetch_account_models(provider);
         }
 
         let Some(api_key) = self.provider_api_key(provider.id) else {
@@ -1765,6 +1787,35 @@ impl App {
                 let provider = crate::features::chat_providers::by_id(&provider_id)
                     .expect("provider id was resolved just before spawning this task");
                 let result = crate::features::ai_client::list_models(provider, &api_key).await;
+                (provider_id, result)
+            },
+            |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),
+        )
+    }
+
+    pub(super) fn track_chat_request(
+        &mut self,
+        session_id: String,
+        task: iced::Task<Message>,
+    ) -> iced::Task<Message> {
+        let (task, handle) = task.abortable();
+        self.chat_in_flight = Some((session_id, handle));
+        task
+    }
+
+    pub(super) fn fetch_account_models(
+        &mut self,
+        provider: &crate::features::chat_providers::ProviderInfo,
+    ) -> iced::Task<Message> {
+        let provider_id = provider.id.to_string();
+        let api = provider.api;
+        self.provider_model_state.insert(
+            provider_id.clone(),
+            crate::features::ai_client::ModelFetchState::Loading,
+        );
+        iced::Task::perform(
+            async move {
+                let result = crate::features::account_chat::list_models(api).await;
                 (provider_id, result)
             },
             |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),

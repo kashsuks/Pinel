@@ -2,7 +2,7 @@ use crate::theme::ui_text;
 use std::collections::HashMap;
 
 use iced::{
-    widget::{button, column, container, row, scrollable, Space},
+    widget::{button, column, container, markdown, row, scrollable, Space},
     Color, Element, Length,
 };
 
@@ -38,6 +38,45 @@ fn row_padding() -> iced::Padding {
     }
 }
 
+/// Parsed markdown for the open chat's assistant replies, kept between
+/// frames so each reply is parsed once instead of on every redraw.
+#[derive(Default)]
+pub struct ChatMarkdown {
+    session_id: Option<String>,
+    items: Vec<Vec<markdown::Item>>,
+}
+
+impl ChatMarkdown {
+    /// Brings the cache in line with `session`: parses only replies added
+    /// since the last call, and starts over when the chat changes.
+    pub fn sync(&mut self, session: Option<&ChatSession>) {
+        let Some(session) = session else {
+            self.session_id = None;
+            self.items.clear();
+            return;
+        };
+        if self.session_id.as_deref() != Some(session.id.as_str())
+            || self.items.len() > session.messages.len()
+        {
+            self.session_id = Some(session.id.clone());
+            self.items.clear();
+        }
+        for message in &session.messages[self.items.len()..] {
+            self.items.push(match message.role {
+                ChatRole::Assistant => markdown::parse(&message.content).collect(),
+                ChatRole::User => Vec::new(),
+            });
+        }
+    }
+
+    fn items(&self, session: &ChatSession, index: usize) -> Option<&[markdown::Item]> {
+        if self.session_id.as_deref() != Some(session.id.as_str()) {
+            return None;
+        }
+        self.items.get(index).map(Vec::as_slice)
+    }
+}
+
 /// Renders the AI chat sidebar panel.
 ///
 /// Shows the chat history list (with a "New Chat" button) when no session
@@ -49,6 +88,7 @@ fn row_padding() -> iced::Padding {
 #[allow(clippy::too_many_arguments)]
 pub fn view_chat_panel<'a>(
     sessions: &'a [ChatSession],
+    markdown: &'a ChatMarkdown,
     active_session: Option<&'a str>,
     model_picker_open: bool,
     picker_provider: Option<&'a str>,
@@ -65,6 +105,7 @@ pub fn view_chat_panel<'a>(
     match active_session.and_then(|id| sessions.iter().find(|s| s.id == id)) {
         Some(session) => view_chat_conversation(
             session,
+            markdown,
             model_picker_open,
             picker_provider,
             model_search,
@@ -230,6 +271,7 @@ fn render_rename_row<'a>(
 #[allow(clippy::too_many_arguments)]
 fn view_chat_conversation<'a>(
     session: &'a ChatSession,
+    markdown: &'a ChatMarkdown,
     model_picker_open: bool,
     picker_provider: Option<&'a str>,
     model_search: &'a str,
@@ -253,7 +295,7 @@ fn view_chat_conversation<'a>(
     .spacing(space_2())
     .align_y(iced::Alignment::Center);
 
-    let thread = message_thread(session, sending);
+    let thread = message_thread(session, markdown, sending);
 
     let model_trigger = model_trigger_button(session, model_picker_open);
 
@@ -272,14 +314,18 @@ fn view_chat_conversation<'a>(
             .width(Length::Fill),
         button(
             ui_text(if sending {
-                "Sending..."
+                "Stop"
             } else {
                 "Send"
             })
             .size(text_md())
         )
         .style(tree_button_style)
-        .on_press_maybe((!sending).then_some(Message::ChatSend))
+        .on_press(if sending {
+            Message::ChatCancel
+        } else {
+            Message::ChatSend
+        })
         .padding(iced::Padding {
             top: 6.0,
             right: 10.0,
@@ -327,7 +373,11 @@ fn view_chat_conversation<'a>(
 ///
 /// Only user messages exist for now - sending a message just appends it
 /// locally, since no provider is wired up yet.
-fn message_thread<'a>(session: &'a ChatSession, sending: bool) -> Element<'a, Message> {
+fn message_thread<'a>(
+    session: &'a ChatSession,
+    markdown: &'a ChatMarkdown,
+    sending: bool,
+) -> Element<'a, Message> {
     if session.messages.is_empty() && !sending {
         return container(
             ui_text("Send a message to start the conversation")
@@ -341,8 +391,12 @@ fn message_thread<'a>(session: &'a ChatSession, sending: bool) -> Element<'a, Me
         .into();
     }
 
-    let mut bubbles: Vec<Element<'a, Message>> =
-        session.messages.iter().map(message_bubble).collect();
+    let mut bubbles: Vec<Element<'a, Message>> = session
+        .messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| message_bubble(message, markdown.items(session, index)))
+        .collect();
     if sending {
         bubbles.push(
             container(ui_text("Assistant is typing...").size(text_sm()).color(theme().text_muted))
@@ -359,19 +413,36 @@ fn message_thread<'a>(session: &'a ChatSession, sending: bool) -> Element<'a, Me
     scrollable(column(bubbles).spacing(6)).height(Length::Fill).into()
 }
 
-fn message_bubble(message: &ChatMessage) -> Element<'_, Message> {
+fn message_bubble<'a>(
+    message: &'a ChatMessage,
+    markdown_items: Option<&'a [markdown::Item]>,
+) -> Element<'a, Message> {
     let role_label = match message.role {
         ChatRole::User => "You",
         ChatRole::Assistant => "Assistant",
     };
 
+    let body: Element<'a, Message> = match (message.role, markdown_items) {
+        (ChatRole::Assistant, Some(items)) => container(
+            markdown::view(items, markdown_settings()).map(Message::MarkdownLinkClicked),
+        )
+        // Markdown body text inherits the container color, not its style.
+        .style(|_| container::Style {
+            text_color: Some(theme().text_primary),
+            ..Default::default()
+        })
+        .into(),
+        _ => ui_text(message.content.as_str())
+            .size(text_body())
+            .line_height(1.5)
+            .color(theme().text_primary)
+            .into(),
+    };
+
     container(
         column![
             ui_text(role_label).size(text_xs()).color(theme().text_muted),
-            ui_text(message.content.as_str())
-                .size(text_body())
-                .line_height(1.5)
-                .color(theme().text_primary),
+            body,
         ]
         .spacing(2),
     )
@@ -384,6 +455,35 @@ fn message_bubble(message: &ChatMessage) -> Element<'_, Message> {
     })
     .style(chat_message_bubble_style)
     .into()
+}
+
+fn markdown_settings() -> markdown::Settings {
+    let colors = theme();
+    let size = text_body();
+    let mut settings = markdown::Settings::with_text_size(
+        size,
+        markdown::Style {
+            font: appearance().ui_font,
+            inline_code_highlight: markdown::Highlight {
+                background: colors.bg_pressed.into(),
+                border: iced::border::rounded(radius_sm()),
+            },
+            inline_code_padding: iced::padding::left(2).right(2),
+            inline_code_color: colors.text_primary,
+            inline_code_font: CODE_FONT,
+            code_block_font: CODE_FONT,
+            link_color: colors.accent,
+        },
+    );
+    // The defaults (2x for h1, 0.75x for code) are sized for a full page,
+    // not a narrow side panel.
+    settings.h1_size = (size * 1.4).into();
+    settings.h2_size = (size * 1.25).into();
+    settings.h3_size = (size * 1.1).into();
+    settings.h4_size = size.into();
+    settings.code_size = (size * 0.9).into();
+    settings.spacing = (size * 0.6).into();
+    settings
 }
 
 /// The single "provider/model" field shown right above the message input.
@@ -526,4 +626,57 @@ fn model_picker<'a>(
         .width(Length::Fill)
         .style(context_menu_panel_style)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_with(replies: &[&str]) -> ChatSession {
+        let mut session = ChatSession::new("Claude Code account", "sonnet");
+        for reply in replies {
+            session.push(ChatMessage::user("question"));
+            session.push(ChatMessage::assistant(*reply));
+        }
+        session
+    }
+
+    #[test]
+    fn test_sync_parses_only_assistant_messages() {
+        let session = session_with(&["**bold** reply"]);
+        let mut cache = ChatMarkdown::default();
+        cache.sync(Some(&session));
+        assert_eq!(cache.items(&session, 0).map(<[_]>::len), Some(0));
+        assert!(cache.items(&session, 1).is_some_and(|items| !items.is_empty()));
+    }
+
+    #[test]
+    fn test_sync_appends_new_messages() {
+        let mut session = session_with(&["first"]);
+        let mut cache = ChatMarkdown::default();
+        cache.sync(Some(&session));
+        session.push(ChatMessage::assistant("second"));
+        cache.sync(Some(&session));
+        assert_eq!(cache.items.len(), session.messages.len());
+    }
+
+    #[test]
+    fn test_sync_rebuilds_for_another_session() {
+        let first = session_with(&["one", "two"]);
+        let second = session_with(&["only"]);
+        let mut cache = ChatMarkdown::default();
+        cache.sync(Some(&first));
+        cache.sync(Some(&second));
+        assert_eq!(cache.items.len(), second.messages.len());
+        assert!(cache.items(&first, 0).is_none());
+    }
+
+    #[test]
+    fn test_sync_clears_without_session() {
+        let session = session_with(&["reply"]);
+        let mut cache = ChatMarkdown::default();
+        cache.sync(Some(&session));
+        cache.sync(None);
+        assert!(cache.items(&session, 0).is_none());
+    }
 }

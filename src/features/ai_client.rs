@@ -38,6 +38,9 @@ pub async fn list_models(provider: &ProviderInfo, api_key: &str) -> Result<Vec<S
     match provider.api {
         ProviderApi::OpenAiCompatible => list_models_openai_compatible(provider, api_key).await,
         ProviderApi::Anthropic => list_models_anthropic(provider, api_key).await,
+        ProviderApi::ClaudeCodeAccount | ProviderApi::CodexAccount => {
+            Err(not_an_api_provider(provider))
+        },
     }
 }
 
@@ -54,6 +57,9 @@ pub async fn send_message(
             send_message_openai_compatible(provider, api_key, model, messages).await
         },
         ProviderApi::Anthropic => send_message_anthropic(provider, api_key, model, messages).await,
+        ProviderApi::ClaudeCodeAccount | ProviderApi::CodexAccount => {
+            Err(not_an_api_provider(provider))
+        },
     }
 }
 
@@ -74,6 +80,13 @@ async fn response_error(response: reqwest::Response) -> String {
 fn extract_error_message(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     value.get("error")?.get("message")?.as_str().map(str::to_string)
+}
+
+fn not_an_api_provider(provider: &ProviderInfo) -> String {
+    format!(
+        "{} signs in through its own CLI and takes no API key",
+        provider.name
+    )
 }
 
 // ---- OpenAI-compatible (OpenAI, OpenRouter, Hack Club AI, Kimi) ----

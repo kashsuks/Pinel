@@ -304,7 +304,8 @@ pub enum Message {
     ChatSend,
     /// A provider replied (or failed to) to a `ChatSend` for the given
     /// session id.
-    ChatResponseReceived(String, Result<String, String>),
+    ChatResponseReceived(String, Result<crate::features::chat::ChatReply, String>),
+    ChatCancel,
     ChatDeleteSession(String),
     ChatRenameStart(String),
     ChatRenameInputChanged(String),
@@ -325,6 +326,8 @@ pub enum Message {
     ProvidersRemove(String),
     /// Re-fetches the model list for a provider to confirm its key works.
     ProvidersTestConnection(String),
+    ProvidersSignIn(String),
+    ProviderSignInFinished(String, Result<(), String>),
     /// Jumps straight to Settings → Providers, e.g. from the chat tab's
     /// "no providers set up" prompt.
     OpenProviderSettings,

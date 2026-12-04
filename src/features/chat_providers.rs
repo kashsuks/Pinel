@@ -13,6 +13,18 @@ pub enum ProviderApi {
     OpenAiCompatible,
     /// Anthropic's `/v1/messages` and `/v1/models` shape.
     Anthropic,
+    ClaudeCodeAccount,
+    CodexAccount,
+}
+
+impl ProviderInfo {
+    /// whether this provider runs a signed in CLI instead of taking an API key
+    pub fn uses_account(&self) -> bool {
+        matches!(
+            self.api,
+            ProviderApi::ClaudeCodeAccount | ProviderApi::CodexAccount
+        )
+    }
 }
 
 /// A provider pinel can send chat requests to.
@@ -64,6 +76,20 @@ pub const PROVIDERS: &[ProviderInfo] = &[
         base_url: "https://api.moonshot.ai/v1",
         api: ProviderApi::OpenAiCompatible,
     },
+    ProviderInfo {
+        id: "claude-code",
+        name: "Claude Code account",
+        badge: "CC",
+        base_url: "",
+        api: ProviderApi::ClaudeCodeAccount,
+    },
+    ProviderInfo {
+        id: "codex",
+        name: "Codex account",
+        badge: "CX",
+        base_url: "",
+        api: ProviderApi::CodexAccount,
+    },
 ];
 
 /// Looks up a provider by its stable id (used for credential storage).
@@ -111,7 +137,7 @@ mod tests {
 
     #[test]
     fn every_provider_base_url_uses_https() {
-        for provider in PROVIDERS {
+        for provider in PROVIDERS.iter().filter(|p| !p.uses_account()) {
             assert!(
                 provider.base_url.starts_with("https://"),
                 "{}'s base_url isn't https: {}",
@@ -125,12 +151,30 @@ mod tests {
     fn every_provider_base_url_has_no_trailing_slash() {
         // ai_client builds request URLs as `{base_url}/models`, so a
         // trailing slash here would silently produce a double slash.
-        for provider in PROVIDERS {
+        for provider in PROVIDERS.iter().filter(|p| !p.uses_account()) {
             assert!(
                 !provider.base_url.ends_with('/'),
                 "{}'s base_url ends with a slash: {}",
                 provider.name,
                 provider.base_url
+            );
+        }
+    }
+
+    #[test]
+    fn test_uses_account_only_for_account_backends() {
+        let account_ids: Vec<&str> =
+            PROVIDERS.iter().filter(|p| p.uses_account()).map(|p| p.id).collect();
+        assert_eq!(account_ids, vec!["claude-code", "codex"]);
+    }
+
+    #[test]
+    fn test_account_providers_have_no_base_url() {
+        for provider in PROVIDERS.iter().filter(|p| p.uses_account()) {
+            assert!(
+                provider.base_url.is_empty(),
+                "{} has a base_url",
+                provider.name
             );
         }
     }

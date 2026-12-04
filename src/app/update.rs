@@ -559,6 +559,11 @@ impl App {
             self.startup_page_open,
         );
         let task = self.update_message(message);
+        let active_chat = self
+            .active_chat_session
+            .as_ref()
+            .and_then(|id| self.chat_sessions.iter().find(|s| &s.id == id));
+        self.chat_markdown.sync(active_chat);
         let current = (
             self.active_tab,
             self.tabs.len(),
@@ -2107,17 +2112,7 @@ impl App {
             },
             Message::OpenUrl(url) => {
                 // the card builds these itself; refuse anything that is not a web link
-                if url.starts_with("https://") {
-                    #[cfg(target_os = "macos")]
-                    let _ = std::process::Command::new("open").arg(&url).spawn();
-                    #[cfg(target_os = "windows")]
-                    let _ = std::process::Command::new("rundll32")
-                        .arg("url.dll,FileProtocolHandler")
-                        .arg(&url)
-                        .spawn();
-                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-                }
+                crate::browser::open_https_url(&url);
                 iced::Task::none()
             },
             Message::CopyText(text) => iced::clipboard::write(text),
@@ -2284,6 +2279,9 @@ impl App {
             },
             Message::ChatModelPicked(provider, model) => {
                 if let Some(session) = self.active_chat_session_mut() {
+                    if session.provider != provider {
+                        session.backend_session = None;
+                    }
                     session.provider = provider;
                     session.model = model;
                 }
@@ -2298,7 +2296,7 @@ impl App {
             },
             Message::ChatSend => {
                 let content = self.chat_input.trim().to_string();
-                if content.is_empty() || self.chat_sending {
+                if content.is_empty() || self.chat_in_flight.is_some() {
                     return iced::Task::none();
                 }
 
@@ -2314,6 +2312,7 @@ impl App {
                 let provider = crate::features::chat_providers::by_name(&session.provider);
                 let model = session.model.clone();
                 let history = session.messages.clone();
+                let backend_session = session.backend_session.clone();
 
                 let Some(provider) = provider.filter(|_| !model.is_empty()) else {
                     if let Some(session) = self.active_chat_session_mut() {
@@ -2324,6 +2323,24 @@ impl App {
                     self.persist_chat_sessions();
                     return iced::Task::none();
                 };
+
+                if provider.uses_account() {
+                    let api = provider.api;
+                    let request = crate::features::account_chat::AccountRequest {
+                        model,
+                        session: backend_session,
+                        history,
+                    };
+                    let tracked_id = session_id.clone();
+                    let task = iced::Task::perform(
+                        async move {
+                            let result = crate::features::account_chat::send(api, request).await;
+                            (session_id, result)
+                        },
+                        |(session_id, result)| Message::ChatResponseReceived(session_id, result),
+                    );
+                    return self.track_chat_request(tracked_id, task);
+                }
 
                 let Some(api_key) = self.provider_api_key(provider.id).map(str::to_string) else {
                     if let Some(session) = self.active_chat_session_mut() {
@@ -2336,27 +2353,49 @@ impl App {
                     return iced::Task::none();
                 };
 
-                self.chat_sending = true;
                 let provider_id = provider.id.to_string();
+                let tracked_id = session_id.clone();
 
-                iced::Task::perform(
+                let task = iced::Task::perform(
                     async move {
                         let provider = crate::features::chat_providers::by_id(&provider_id)
                             .expect("provider id was resolved just before spawning this task");
                         let result = crate::features::ai_client::send_message(
                             provider, &api_key, &model, &history,
                         )
-                        .await;
+                        .await
+                        .map(|text| crate::features::chat::ChatReply {
+                            text,
+                            backend_session: None,
+                        });
                         (session_id, result)
                     },
                     |(session_id, result)| Message::ChatResponseReceived(session_id, result),
-                )
+                );
+                self.track_chat_request(tracked_id, task)
+            },
+            Message::ChatCancel => {
+                if let Some((session_id, handle)) = self.chat_in_flight.take() {
+                    handle.abort();
+                    if let Some(session) =
+                        self.chat_sessions.iter_mut().find(|s| s.id == session_id)
+                    {
+                        session.push(crate::features::chat::ChatMessage::assistant(
+                            "Stopped before a reply arrived.",
+                        ));
+                    }
+                    self.persist_chat_sessions();
+                }
+                iced::Task::none()
             },
             Message::ChatResponseReceived(session_id, result) => {
-                self.chat_sending = false;
+                self.chat_in_flight = None;
                 if let Some(session) = self.chat_sessions.iter_mut().find(|s| s.id == session_id) {
                     let message = match result {
-                        Ok(reply) => crate::features::chat::ChatMessage::assistant(reply),
+                        Ok(reply) => {
+                            session.backend_session = reply.backend_session;
+                            crate::features::chat::ChatMessage::assistant(reply.text)
+                        },
                         Err(error) => {
                             crate::features::chat::ChatMessage::assistant(format!("Error: {error}"))
                         },
@@ -3320,7 +3359,12 @@ impl App {
                 self.providers_key_input =
                     self.provider_api_key(&provider_id).unwrap_or_default().to_string();
                 self.providers_key_visible = false;
-                iced::Task::none()
+                match crate::features::chat_providers::by_id(&provider_id) {
+                    Some(provider) if provider.uses_account() => {
+                        self.ensure_models_fetched(provider.name)
+                    },
+                    _ => iced::Task::none(),
+                }
             },
             Message::ProvidersApiKeyChanged(key) => {
                 self.providers_key_input = key;
@@ -3361,6 +3405,9 @@ impl App {
                 let Some(provider) = crate::features::chat_providers::by_id(&provider_id) else {
                     return iced::Task::none();
                 };
+                if provider.uses_account() {
+                    return self.fetch_account_models(provider);
+                }
                 let Some(api_key) = self.provider_api_key(&provider_id).map(str::to_string) else {
                     self.provider_model_state.insert(
                         provider_id,
@@ -3384,6 +3431,38 @@ impl App {
                     },
                     |(provider_id, result)| Message::ProviderModelsFetched(provider_id, result),
                 )
+            },
+            Message::ProvidersSignIn(provider_id) => {
+                let is_codex =
+                    crate::features::chat_providers::by_id(&provider_id).is_some_and(|p| {
+                        p.api == crate::features::chat_providers::ProviderApi::CodexAccount
+                    });
+                if !is_codex || self.providers_sign_in_pending.is_some() {
+                    return iced::Task::none();
+                }
+                self.providers_sign_in_pending = Some(provider_id.clone());
+                iced::Task::perform(
+                    async move {
+                        let result = crate::features::account_chat::codex::sign_in()
+                            .await
+                            .map_err(|e| e.to_string());
+                        (provider_id, result)
+                    },
+                    |(provider_id, result)| Message::ProviderSignInFinished(provider_id, result),
+                )
+            },
+            Message::ProviderSignInFinished(provider_id, result) => {
+                self.providers_sign_in_pending = None;
+                match result {
+                    Ok(()) => iced::Task::done(Message::ProvidersTestConnection(provider_id)),
+                    Err(error) => {
+                        self.provider_model_state.insert(
+                            provider_id,
+                            crate::features::ai_client::ModelFetchState::Error(error),
+                        );
+                        iced::Task::none()
+                    },
+                }
             },
             Message::DismissNotification => {
                 self.notification = None;
