@@ -83,6 +83,9 @@ pub enum Message {
 
     PreviewMarkdown,
     MarkdownLinkClicked(iced::widget::markdown::Uri),
+    /// A link clicked in the side-by-side Markdown preview, as written in
+    /// the document (relative paths resolve against the previewed file).
+    MarkdownPreviewLinkClicked(String),
 
     ToggleSearch,
     SearchQueryChanged(String),
