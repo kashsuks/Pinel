@@ -3639,6 +3639,8 @@ impl App {
                     return iced::Task::none();
                 }
 
+                // resend even when nothing changed
+                self.discord_rpc_last_sent = None;
                 self.sync_discord_presence();
                 iced::Task::none()
             },
