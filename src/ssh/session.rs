@@ -100,10 +100,11 @@ impl SshSession {
             .with_context(|| format!("could not write {}", local_path.display()))
     }
 
+    /// Uploads `local_path` to `remote_path` atomically. See [`atomic_upload_script`].
     pub fn upload_file(&self, local_path: &Path, remote_path: &Path) -> Result<()> {
         let contents = std::fs::read(local_path)
             .with_context(|| format!("could not read {}", local_path.display()))?;
-        let script = format!("cat > {}", shell_quote(&remote_path.to_string_lossy()));
+        let script = atomic_upload_script(remote_path, contents.len());
         let output = self.run_ssh_with_stdin(&script, contents)?;
 
         ensure_success(output, "ssh upload failed")
@@ -207,6 +208,34 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Builds the remote script that saves stdin to `remote_path` without ever truncating it.
+///
+/// It follows symlinks so the link survives, streams into `<file>.pinel-tmp` next to the real
+/// file (seeded with `cp -p` so the original's mode is kept), and only `mv`s it over the target
+/// once the byte count matches `expected_len`. A connection that drops mid-transfer makes `cat`
+/// see an early EOF, which the size check catches, so the original is left unchanged.
+fn atomic_upload_script(remote_path: &Path, expected_len: usize) -> String {
+    format!(
+        "set -e; \
+         t={target}; \
+         while [ -L \"$t\" ]; do \
+            l=$(readlink -- \"$t\"); \
+            case \"$l\" in /*) t=\"$l\" ;; *) t=\"$(dirname -- \"$t\")/$l\" ;; esac; \
+         done; \
+         tmp=\"$t.pinel-tmp\"; \
+         if [ -e \"$t\" ]; then cp -p -- \"$t\" \"$tmp\"; fi; \
+         cat > \"$tmp\"; \
+         got=$(wc -c < \"$tmp\" | tr -d ' '); \
+         if [ \"$got\" != {expected_len} ]; then \
+            rm -f -- \"$tmp\"; \
+            echo \"incomplete upload ($got of {expected_len} bytes), original left unchanged\" >&2; \
+            exit 1; \
+         fi; \
+         mv -f -- \"$tmp\" \"$t\"",
+        target = shell_quote(&remote_path.to_string_lossy()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +310,117 @@ mod tests {
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote("it's"), r#"'it'\''s'"#);
         assert_eq!(shell_quote("$(id) `id` ; &"), "'$(id) `id` ; &'");
+    }
+
+    /// Runs the upload script locally with `sh`, feeding `input` on stdin.
+    #[cfg(unix)]
+    fn run_upload_script_locally(
+        target: &Path,
+        expected_len: usize,
+        input: &[u8],
+    ) -> Result<Output, Box<dyn std::error::Error>> {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(atomic_upload_script(target, expected_len))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().ok_or("no stdin")?.write_all(input)?;
+        Ok(child.wait_with_output()?)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_upload_script_replaces_and_keeps_mode() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("it's here.txt");
+        std::fs::write(&file, "a much longer original body")?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640))?;
+
+        let output = run_upload_script_locally(&file, 5, b"short")?;
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "short");
+        assert_eq!(
+            std::fs::metadata(&file)?.permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path())?.count(),
+            1,
+            "temp file left behind"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_upload_script_short_input_leaves_original(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "original")?;
+
+        // Simulates a dropped connection: stdin ends after 3 of the promised 10 bytes.
+        let output = run_upload_script_locally(&file, 10, b"new")?;
+
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("incomplete upload (3 of 10 bytes)")
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "original");
+        assert_eq!(
+            std::fs::read_dir(dir.path())?.count(),
+            1,
+            "temp file left behind"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_upload_script_writes_through_symlinks() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = tempfile::tempdir()?;
+        let real = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&real, "old")?;
+        std::os::unix::fs::symlink("real.txt", &link)?;
+
+        let output = run_upload_script_locally(&link, 3, b"new")?;
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real)?, "new");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_upload_script_creates_a_new_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("new.txt");
+
+        let output = run_upload_script_locally(&file, 5, b"fresh")?;
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&file)?, "fresh");
+        Ok(())
     }
 
     // The tests below talk to a real SSH server, so they only run on request:
