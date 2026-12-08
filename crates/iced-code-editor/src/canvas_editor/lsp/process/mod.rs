@@ -519,6 +519,11 @@ impl Drop for LspProcessClient {
 
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
+            // Reap it too. A killed child stays in the process table as a
+            // zombie until its parent waits on it, so every stopped server
+            // used to pile up in `ps` (#114). SIGKILL can't be caught, so
+            // this returns straight away.
+            let _ = self.child.wait();
         }
     }
 }
@@ -818,6 +823,23 @@ mod tests {
         client.child.kill()?;
         client.child.wait()?;
         assert!(!running);
+        Ok(())
+    }
+
+    #[test]
+    fn test_drop_running_process_is_reaped() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut client, _writer_rx, _events_rx) = test_client();
+        client.child = Command::new("sleep").arg("30").spawn()?;
+        let pid = client.child.id().to_string();
+        drop(client);
+        // `kill -0` succeeds for any pid still in the process table,
+        // zombies included, so it only fails once the child was reaped
+        let still_listed = Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(Stdio::null())
+            .status()?
+            .success();
+        assert!(!still_listed);
         Ok(())
     }
 
