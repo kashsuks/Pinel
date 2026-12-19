@@ -148,6 +148,7 @@ impl SshSession {
 fn ssh_command(target: &str, remote_command: &str) -> Command {
     let mut cmd = Command::new("ssh");
     cmd.arg("--").arg(target).arg(remote_command);
+    super::askpass::configure(&mut cmd);
     cmd
 }
 

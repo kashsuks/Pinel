@@ -31,6 +31,11 @@ const FIRA_CODE_MEDIUM: &[u8] = include_bytes!("assets/fonts/FiraCode-Medium.ttf
 const SF_PRO: &[u8] = include_bytes!("assets/fonts/SF-Pro.ttf");
 
 fn main() -> iced::Result {
+    // ssh starts this same executable to show password prompts
+    if let Some(code) = ssh::askpass::run_if_requested() {
+        std::process::exit(code);
+    }
+
     let cli = cli::Cli::parse();
 
     match cli.command {
