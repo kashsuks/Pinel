@@ -161,11 +161,27 @@ impl SshSession {
         Ok(entries)
     }
 
-    pub fn download_file(&self, remote_path: &Path, local_path: &Path) -> Result<()> {
-        let script = format!("cat -- {}", shell_quote(&remote_path.to_string_lossy()));
+    /// Reads the remote file at `path` into memory, byte for byte.
+    pub fn read(&self, path: &Path) -> Result<Vec<u8>> {
+        let script = format!("cat -- {}", shell_quote(&path.to_string_lossy()));
         let output = self.run_ssh_bytes(&script)?;
-        let contents = ensure_success_bytes(output, "ssh download failed")?;
+        ensure_success_bytes(output, "ssh download failed")
+    }
 
+    /// Replaces the remote file at `path` with `contents` without ever
+    /// leaving it half written.
+    ///
+    /// The bytes go to `<path>.pinel-tmp` beside it, which only replaces the
+    /// original once it holds every byte, and gets the original's mode first.
+    /// If the connection drops part way, the original is untouched.
+    pub fn write_atomic(&self, path: &Path, contents: Vec<u8>) -> Result<()> {
+        let script = atomic_write_script(path, contents.len());
+        let output = self.run_ssh_with_stdin(&script, contents)?;
+        ensure_success(output, "ssh upload failed")
+    }
+
+    pub fn download_file(&self, remote_path: &Path, local_path: &Path) -> Result<()> {
+        let contents = self.read(remote_path)?;
         crate::fs_util::write_atomic(local_path, contents)
             .with_context(|| format!("could not write {}", local_path.display()))
     }
@@ -173,10 +189,7 @@ impl SshSession {
     pub fn upload_file(&self, local_path: &Path, remote_path: &Path) -> Result<()> {
         let contents = std::fs::read(local_path)
             .with_context(|| format!("could not read {}", local_path.display()))?;
-        let script = format!("cat > {}", shell_quote(&remote_path.to_string_lossy()));
-        let output = self.run_ssh_with_stdin(&script, contents)?;
-
-        ensure_success(output, "ssh upload failed")
+        self.write_atomic(remote_path, contents)
     }
 
     fn run_ssh_capture(&self, remote_command: &str) -> Result<String> {
@@ -373,6 +386,33 @@ fn ensure_success_with_stdout(output: Output, context: &str) -> Result<String> {
     bail!("{context}: {stderr}");
 }
 
+/// The remote script behind [`SshSession::write_atomic`]. It reads exactly
+/// `len` bytes from stdin into a temporary file next to `path`.
+///
+/// A dropped connection just ends `cat`'s input, so `cat` alone would
+/// succeed with a short file; the size check is what stops a cut-short
+/// upload from replacing the original. The mode is read with GNU `stat -c`
+/// and falls back to BSD/macOS `stat -f`.
+fn atomic_write_script(path: &Path, len: usize) -> String {
+    let path = shell_quote(&path.to_string_lossy());
+    format!(
+        "p={path}; t=\"$p.pinel-tmp\"; \
+         mode=; \
+         if [ -e \"$p\" ]; then \
+             mode=$(stat -c %a -- \"$p\" 2>/dev/null || stat -f %Lp \"$p\" 2>/dev/null); \
+         fi; \
+         cat > \"$t\" || {{ rm -f -- \"$t\"; exit 1; }}; \
+         size=$(wc -c < \"$t\" | tr -d ' '); \
+         if [ \"$size\" != {len} ]; then \
+             rm -f -- \"$t\"; \
+             echo \"upload was cut short ($size of {len} bytes)\" >&2; \
+             exit 1; \
+         fi; \
+         if [ -n \"$mode\" ]; then chmod -- \"$mode\" \"$t\" || {{ rm -f -- \"$t\"; exit 1; }}; fi; \
+         mv -f -- \"$t\" \"$p\" || {{ rm -f -- \"$t\"; exit 1; }}"
+    )
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -500,6 +540,88 @@ mod tests {
         assert_eq!(shell_quote("a b"), "'a b'");
         assert_eq!(shell_quote("it's"), r#"'it'\''s'"#);
         assert_eq!(shell_quote("$(id) `id` ; &"), "'$(id) `id` ; &'");
+    }
+
+    /// Runs [`atomic_write_script`] with the local `sh`, feeding it `input`
+    /// while promising `len` bytes.
+    #[cfg(unix)]
+    fn run_atomic_write_locally(
+        path: &Path,
+        len: usize,
+        input: &[u8],
+    ) -> std::result::Result<Output, Box<dyn std::error::Error>> {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(atomic_write_script(path, len))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().ok_or("no stdin")?.write_all(input)?;
+        Ok(child.wait_with_output()?)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_write_script_replaces_the_file_and_keeps_its_mode(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("it's a $(script).sh");
+        std::fs::write(&path, "a much longer original body")?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o751))?;
+
+        let output = run_atomic_write_locally(&path, 5, b"short")?;
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&path)?, "short");
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o751
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path())?.count(),
+            1,
+            "temp file left behind"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_write_script_creates_a_missing_file(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("new.txt");
+
+        let output = run_atomic_write_locally(&path, 3, b"new")?;
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(&path)?, "new");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_write_script_cut_short_upload_keeps_the_original(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("file.txt");
+        std::fs::write(&path, "original")?;
+
+        // What a dropped connection looks like remotely: input just ends early.
+        let output = run_atomic_write_locally(&path, 1000, b"only part")?;
+
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cut short"));
+        assert_eq!(std::fs::read_to_string(&path)?, "original");
+        assert_eq!(
+            std::fs::read_dir(dir.path())?.count(),
+            1,
+            "temp file left behind"
+        );
+        Ok(())
     }
 
     // The tests below talk to a real SSH server, so they only run on request:
@@ -671,6 +793,70 @@ mod tests {
             std::fs::read(&back).unwrap() == data,
             "20 MB file changed in transit"
         );
+        session
+            .run_ssh_capture(&format!(
+                "rm -rf {}",
+                shell_quote(&remote_dir.to_string_lossy())
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs PINEL_TEST_SSH_TARGET"]
+    fn live_write_atomic_keeps_the_mode() {
+        let Some(session) = live_session() else {
+            panic!("set PINEL_TEST_SSH_TARGET")
+        };
+        let remote_dir = remote_tempdir(&session);
+        let remote = remote_dir.join("script.sh");
+        let quoted = shell_quote(&remote.to_string_lossy());
+
+        session.write_atomic(&remote, b"echo one".to_vec()).unwrap();
+        session.run_ssh_capture(&format!("chmod 751 {quoted}")).unwrap();
+        session.write_atomic(&remote, b"echo two".to_vec()).unwrap();
+
+        let mode = session
+            .run_ssh_capture(&format!(
+                "stat -c %a {quoted} 2>/dev/null || stat -f %Lp {quoted}"
+            ))
+            .unwrap();
+        assert_eq!(mode.trim(), "751");
+        assert_eq!(session.read(&remote).unwrap(), b"echo two");
+        session
+            .run_ssh_capture(&format!(
+                "rm -rf {}",
+                shell_quote(&remote_dir.to_string_lossy())
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs PINEL_TEST_SSH_TARGET"]
+    fn live_killed_upload_leaves_the_original_intact() {
+        let Some(session) = live_session() else {
+            panic!("set PINEL_TEST_SSH_TARGET")
+        };
+        let remote_dir = remote_tempdir(&session);
+        let remote = remote_dir.join("file.bin");
+        session.write_atomic(&remote, b"original".to_vec()).unwrap();
+
+        let total = 8_000_000;
+        let mut child = session
+            .command(&atomic_write_script(&remote, total))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&vec![1u8; total / 2]).unwrap();
+        child.kill().unwrap();
+        let _ = child.wait();
+        drop(stdin);
+
+        // give the remote side a moment to notice the closed channel
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(session.read(&remote).unwrap(), b"original");
         session
             .run_ssh_capture(&format!(
                 "rm -rf {}",
