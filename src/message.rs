@@ -30,6 +30,9 @@ pub enum Message {
     SessionRestoreFinished(Option<PathBuf>),
     SensitiveFileOpenConfirm(bool),
     FolderToggled(PathBuf),
+    /// A file tree folder was listed: (workspace root, folder, its entries
+    /// or why they could not be read).
+    FileTreeLoaded(PathBuf, PathBuf, Result<Vec<crate::vfs::DirEntry>, String>),
 
     FileTreeRefresh,
     CursorPositionTracked(f32, f32),

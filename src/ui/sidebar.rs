@@ -510,6 +510,9 @@ fn view_file_tree<'a>(
         rename_input_id,
     };
     let mut items: Vec<Element<'a, Message>> = Vec::new();
+    if tree.entries.is_empty() && tree.is_loading(&tree.root) {
+        items.push(loading_row(0.0));
+    }
     render_entries(&tree.entries, &context, 0, &mut items);
     column(items).spacing(TREE_ROW_GAP).into()
 }
@@ -558,6 +561,22 @@ fn tree_row<'a>(
     .height(Length::Fixed(TREE_ROW_HEIGHT))
     .width(Length::Fill)
     .clip(true)
+}
+
+/// A muted "Loading..." row shown while a folder's listing is on its way from remote server or
+/// local
+fn loading_row<'a>(indent_width: f32) -> Element<'a, Message> {
+    container(
+        row![
+            Space::new().width(Length::Fixed(indent_width)),
+            ui_text("Loading...").size(text_md()).color(theme().text_muted),
+        ]
+        .align_y(iced::Alignment::Center),
+    )
+    .padding([0.0, space_2()])
+    .height(Length::Fixed(TREE_ROW_HEIGHT))
+    .align_y(iced::alignment::Vertical::Center)
+    .into()
 }
 
 fn view_empty_sidebar<'a>() -> Element<'a, Message> {
@@ -632,6 +651,9 @@ fn render_entries<'a>(
                 items.push(row_el);
 
                 if is_expanded {
+                    if children.is_empty() && tree.is_loading(path) {
+                        items.push(loading_row(INDENT_WIDTH * (depth + 1) as f32));
+                    }
                     render_entries(children, context, depth + 1, items);
                 }
             },

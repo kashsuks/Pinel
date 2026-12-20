@@ -49,6 +49,39 @@ impl App {
         )
     }
 
+    /// Lists each of `dirs` in the open file tree off the UI thread. Each
+    /// listing comes back as its own [`Message::FileTreeLoaded`].
+    pub(super) fn load_tree_dirs_task(&self, dirs: Vec<PathBuf>) -> iced::Task<Message> {
+        let Some(tree) = self.file_tree.as_ref() else {
+            return iced::Task::none();
+        };
+        let tasks = dirs.into_iter().map(|dir| {
+            let fs = tree.fs();
+            let root = tree.root.clone();
+            iced::Task::perform(
+                async move {
+                    let list_dir = dir.clone();
+                    let listing = tokio::task::spawn_blocking(move || fs.read_dir(&list_dir))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|result| result.map_err(|e| e.to_string()));
+                    (root, dir, listing)
+                },
+                |(root, dir, listing)| Message::FileTreeLoaded(root, dir, listing),
+            )
+        });
+        iced::Task::batch(tasks)
+    }
+
+    /// Re-lists the open file tree's root and expanded folders.
+    pub(super) fn refresh_file_tree(&mut self) -> iced::Task<Message> {
+        let dirs = match self.file_tree.as_mut() {
+            Some(tree) => tree.refresh(),
+            None => return iced::Task::none(),
+        };
+        self.load_tree_dirs_task(dirs)
+    }
+
     /// Reads the open folder's git branch for the status bar off the UI
     /// thread.
     ///
@@ -534,13 +567,14 @@ impl App {
         };
 
         if created.is_ok() {
-            if let Some(ref mut tree) = self.file_tree {
-                tree.refresh();
-            }
+            let refresh = self.refresh_file_tree();
             self.rename_target = Some((candidate.clone(), is_folder));
             self.rename_input =
                 candidate.file_name().and_then(|n| n.to_str()).unwrap_or(base_name).to_string();
-            return iced::widget::operation::focus(self.rename_input_id.clone());
+            return iced::Task::batch([
+                refresh,
+                iced::widget::operation::focus(self.rename_input_id.clone()),
+            ]);
         }
 
         iced::Task::none()
@@ -1054,8 +1088,21 @@ impl App {
                 iced::Task::none()
             },
             Message::FolderToggled(path) => {
-                if let Some(ref mut tree) = self.file_tree {
-                    tree.toggle_folder(&path);
+                let needed = self.file_tree.as_mut().and_then(|tree| tree.toggle_folder(&path));
+                match needed {
+                    Some(dir) => self.load_tree_dirs_task(vec![dir]),
+                    None => iced::Task::none(),
+                }
+            },
+            Message::FileTreeLoaded(root, dir, listing) => {
+                let Some(tree) = self.file_tree.as_mut().filter(|tree| tree.root == root) else {
+                    // a listing for a folder that has since been closed
+                    return iced::Task::none();
+                };
+                if let Err(err) = tree.apply_listing(&dir, listing) {
+                    let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+                    self.notification =
+                        Some(Notification::error(format!("Can't list {name}: {err}")));
                 }
                 iced::Task::none()
             },
@@ -1511,17 +1558,10 @@ impl App {
                 iced::Task::none()
             },
             Message::FileTreeRefresh => {
-                let mut root = None;
-                if let Some(ref mut tree) = self.file_tree {
-                    tree.refresh();
-
-                    if let Some(selected) = tree.selected.clone() {
-                        if !selected.exists() {
-                            tree.selected = None;
-                        }
-                    }
-                    root = Some(tree.root.clone());
-                }
+                let root = self.file_tree.as_ref().map(|tree| tree.root.clone());
+                // A selection that disappeared is dropped when its folder's
+                // listing lands.
+                let tree_task = self.refresh_file_tree();
 
                 // Re-index off the UI thread; the old lists stay until it lands.
                 let index_task = match root {
@@ -1533,7 +1573,7 @@ impl App {
                 } else {
                     iced::Task::none()
                 };
-                iced::Task::batch([index_task, git_task])
+                iced::Task::batch([tree_task, index_task, git_task])
             },
             Message::CursorPositionTracked(x, y) => {
                 self.last_cursor_position = iced::Point::new(x, y);
@@ -1623,9 +1663,7 @@ impl App {
                         }
                     }
                     self.rename_input.clear();
-                    if let Some(ref mut tree) = self.file_tree {
-                        tree.refresh();
-                    }
+                    return self.refresh_file_tree();
                 }
                 iced::Task::none()
             },
@@ -1723,9 +1761,7 @@ impl App {
                     for i in doomed.into_iter().rev() {
                         self.close_tab(i, false);
                     }
-                    if let Some(ref mut tree) = self.file_tree {
-                        tree.refresh();
-                    }
+                    return self.refresh_file_tree();
                 }
                 iced::Task::none()
             },
@@ -1749,7 +1785,8 @@ impl App {
                     self.git_branch = None;
                     self.git_branch_generation = self.git_branch_generation.wrapping_add(1);
                 }
-                self.file_tree = Some(FileTree::new(path.clone()));
+                self.file_tree = Some(FileTree::new(path.clone(), crate::vfs::local()));
+                let tree_task = self.load_tree_dirs_task(vec![path.clone()]);
                 crate::config::recent_folders::push(&mut self.recent_folders, &path);
                 if let Err(e) = crate::config::recent_folders::save(&self.recent_folders) {
                     eprintln!("Failed to save recent folders: {e}");
@@ -1763,6 +1800,7 @@ impl App {
                 self.chat_sessions = crate::config::chat_store::load_sessions(Some(&path));
                 self.active_chat_session = self.chat_sessions.first().map(|s| s.id.clone());
                 iced::Task::batch([
+                    tree_task,
                     self.index_workspace_task(path),
                     self.update_message(Message::RefreshGitStatus),
                 ])
