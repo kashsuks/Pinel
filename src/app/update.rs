@@ -341,19 +341,48 @@ impl App {
         }
     }
 
+    pub(super) fn workspace_fs(&self) -> crate::vfs::SharedFs {
+        self.file_tree.as_ref().map(FileTree::fs).unwrap_or_else(crate::vfs::local)
+    }
+
     pub(super) fn open_path_task(path: PathBuf) -> iced::Task<Message> {
+        Self::open_path_task_on(crate::vfs::local(), path)
+    }
+
+    pub(super) fn open_workspace_path_task(&mut self, path: PathBuf) -> iced::Task<Message> {
+        let fs = self.workspace_fs();
+        if fs.is_remote() && Self::is_media_path(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            self.notification = Some(Notification::error(format!(
+                "Can't preview {name}: media files on a remote host aren't supported yet"
+            )));
+            return iced::Task::none();
+        }
+        Self::open_path_task_on(fs, path)
+    }
+
+    fn open_path_task_on(fs: crate::vfs::SharedFs, path: PathBuf) -> iced::Task<Message> {
         iced::Task::perform(
             async move {
                 // media tabs never use the so skip reading them
                 let content = if Self::is_media_path(&path) {
                     Ok(String::new())
                 } else {
-                    crate::fs_util::read_text_file(&path)
+                    let read_path = path.clone();
+                    crate::vfs::blocking(fs, move |fs| fs.read_to_string(&read_path)).await
                 };
                 (path, content)
             },
             |(path, content)| Message::FileOpened(path, content),
         )
+    }
+
+    async fn write_on(
+        fs: crate::vfs::SharedFs,
+        path: PathBuf,
+        content: String,
+    ) -> Result<(), String> {
+        crate::vfs::blocking(fs, move |fs| fs.write_atomic(&path, content.as_bytes())).await
     }
 
     fn queue_autosave_for_active_tab(&mut self) {
@@ -371,6 +400,7 @@ impl App {
     }
 
     fn autosave_task_for_tab(&mut self, idx: usize) -> iced::Task<Message> {
+        let fs = self.workspace_fs();
         let Some(tab) = self.tabs.get_mut(idx) else {
             return iced::Task::none();
         };
@@ -399,8 +429,7 @@ impl App {
 
         iced::Task::perform(
             async move {
-                let result = crate::fs_util::write_atomic(&write_path, write_content)
-                    .map_err(|e| e.to_string());
+                let result = Self::write_on(fs, write_path, write_content).await;
                 (path, saved_content, result)
             },
             |(path, saved_content, result)| Message::AutosaveFinished(path, saved_content, result),
@@ -537,6 +566,39 @@ impl App {
         self.vim_refresh_cursor_style();
     }
 
+    fn delete_remote_entry_task(
+        fs: crate::vfs::SharedFs,
+        path: PathBuf,
+        is_dir: bool,
+    ) -> iced::Task<Message> {
+        iced::Task::perform(
+            async move {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let answer = rfd::AsyncMessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("Delete on remote host")
+                    .set_description(format!(
+                        "Delete \"{name}\" permanently? Remote files can't be moved to the trash, so this cannot be undone."
+                    ))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    .await;
+                if answer != rfd::MessageDialogResult::Yes {
+                    return (path, false);
+                }
+                let remove_path = path.clone();
+                let removed = crate::vfs::blocking(fs, move |fs| fs.remove(&remove_path, is_dir))
+                    .await
+                    .is_ok();
+                (path, removed)
+            },
+            |(path, removed)| Message::FileTreeDeleted(path, removed),
+        )
+    }
+
     fn create_file_tree_entry(&mut self, is_folder: bool) -> iced::Task<Message> {
         let Some(target) = self.context_menu.take() else {
             return iced::Task::none();
@@ -548,36 +610,12 @@ impl App {
             target.path.parent().map(Path::to_path_buf).unwrap_or(target.path.clone())
         };
 
-        let base_name = if is_folder {
-            "New Folder"
-        } else {
-            "Untitled"
-        };
-        let mut candidate = parent_dir.join(base_name);
-        let mut suffix = 2;
-        while candidate.exists() {
-            candidate = parent_dir.join(format!("{base_name} {suffix}"));
-            suffix += 1;
-        }
-
-        let created = if is_folder {
-            std::fs::create_dir(&candidate)
-        } else {
-            std::fs::write(&candidate, "")
-        };
-
-        if created.is_ok() {
-            let refresh = self.refresh_file_tree();
-            self.rename_target = Some((candidate.clone(), is_folder));
-            self.rename_input =
-                candidate.file_name().and_then(|n| n.to_str()).unwrap_or(base_name).to_string();
-            return iced::Task::batch([
-                refresh,
-                iced::widget::operation::focus(self.rename_input_id.clone()),
-            ]);
-        }
-
-        iced::Task::none()
+        iced::Task::perform(
+            crate::vfs::blocking(self.workspace_fs(), move |fs| {
+                crate::features::file_tree::create_untitled_entry(fs, &parent_dir, is_folder)
+            }),
+            move |result| Message::FileTreeEntryCreated(is_folder, result),
+        )
     }
 
     /// Applies a single application message and returns follow-up async work.
@@ -1124,7 +1162,7 @@ impl App {
                     self.pending_sensitive_open = Some(path);
                     return iced::Task::none();
                 }
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::OpenFileOrFolder => iced::Task::perform(
                 async {
@@ -1206,7 +1244,7 @@ impl App {
                 self.pending_active_tab_path = Some(path.clone());
                 self.pending_cursor_restores.insert(path.clone(), cursor);
 
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::FileOpened(path, content) => {
                 if let Some(idx) = self.tabs.iter().position(|t| t.path == path) {
@@ -1593,6 +1631,22 @@ impl App {
                 });
                 iced::Task::none()
             },
+            Message::FileTreeEntryCreated(is_folder, result) => match result {
+                Ok(path) => {
+                    let refresh = self.refresh_file_tree();
+                    self.rename_input =
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                    self.rename_target = Some((path, is_folder));
+                    iced::Task::batch([
+                        refresh,
+                        iced::widget::operation::focus(self.rename_input_id.clone()),
+                    ])
+                },
+                Err(err) => {
+                    self.notification = Some(Notification::error(format!("Can't create: {err}")));
+                    iced::Task::none()
+                },
+            },
             Message::FileTreeContextMenuClose => {
                 self.context_menu = None;
                 iced::Task::none()
@@ -1633,39 +1687,48 @@ impl App {
                 iced::Task::none()
             },
             Message::FileTreeRenameSubmit => {
-                if let Some((old_path, _is_dir)) = self.rename_target.take() {
-                    let new_name = self.rename_input.trim().to_string();
-                    if !new_name.is_empty() {
-                        if let Some(parent) = old_path.parent() {
-                            let new_path = parent.join(&new_name);
-                            if new_path != old_path {
-                                match crate::fs_util::rename_no_clobber(&old_path, &new_path) {
-                                    Ok(()) => {
-                                        for tab in &mut self.tabs {
-                                            if tab.path == old_path {
-                                                tab.path = new_path.clone();
-                                                tab.name = new_name.clone();
-                                            }
-                                        }
-                                    },
-                                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                                        self.notification = Some(Notification::error(format!(
-                                            "A file or folder named \"{new_name}\" already exists"
-                                        )));
-                                    },
-                                    Err(err) => {
-                                        self.notification = Some(Notification::error(format!(
-                                            "Rename failed: {err}"
-                                        )));
-                                    },
-                                }
+                let Some((old_path, _is_dir)) = self.rename_target.take() else {
+                    return iced::Task::none();
+                };
+                let new_name = self.rename_input.trim().to_string();
+                self.rename_input.clear();
+                let unchanged = old_path.file_name().and_then(|n| n.to_str()) == Some(&new_name);
+                if new_name.is_empty() || unchanged {
+                    return iced::Task::none();
+                }
+                let fs = self.workspace_fs();
+                iced::Task::perform(
+                    async move {
+                        let rename_from = old_path.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            crate::features::file_tree::rename_entry(
+                                fs.as_ref(),
+                                &rename_from,
+                                &new_name,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Rename failed: {e}")));
+                        (old_path, result)
+                    },
+                    |(old_path, result)| Message::FileTreeRenamed(old_path, result),
+                )
+            },
+            Message::FileTreeRenamed(old_path, result) => {
+                match result {
+                    Ok(new_path) => {
+                        let new_name =
+                            new_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        for tab in &mut self.tabs {
+                            if tab.path == old_path {
+                                tab.path = new_path.clone();
+                                tab.name = new_name.clone();
                             }
                         }
-                    }
-                    self.rename_input.clear();
-                    return self.refresh_file_tree();
+                    },
+                    Err(message) => self.notification = Some(Notification::error(message)),
                 }
-                iced::Task::none()
+                self.refresh_file_tree()
             },
             Message::FileTreeReveal => {
                 if let Some(target) = self.context_menu.take() {
@@ -1702,6 +1765,10 @@ impl App {
                     return iced::Task::none();
                 };
                 let (path, is_dir) = (target.path, target.is_dir);
+                let fs = self.workspace_fs();
+                if fs.is_remote() {
+                    return Self::delete_remote_entry_task(fs, path, is_dir);
+                }
                 iced::Task::perform(
                     async move {
                         let trash_path = path.clone();
@@ -1734,16 +1801,10 @@ impl App {
                         }
 
                         let remove_path = path.clone();
-                        let removed = tokio::task::spawn_blocking(move || {
-                            if is_dir {
-                                std::fs::remove_dir_all(&remove_path)
-                            } else {
-                                std::fs::remove_file(&remove_path)
-                            }
-                        })
-                        .await
-                        .map(|result| result.is_ok())
-                        .unwrap_or(false);
+                        let removed =
+                            crate::vfs::blocking(fs, move |fs| fs.remove(&remove_path, is_dir))
+                                .await
+                                .is_ok();
                         (path, removed)
                     },
                     |(path, removed)| Message::FileTreeDeleted(path, removed),
@@ -1838,11 +1899,11 @@ impl App {
                             }
                             let write_path = path.clone();
                             let write_content = content.clone();
+                            let fs = self.workspace_fs();
                             return iced::Task::perform(
                                 async move {
                                     let result =
-                                        crate::fs_util::write_atomic(&write_path, write_content)
-                                            .map_err(|e| e.to_string());
+                                        Self::write_on(fs, write_path, write_content).await;
                                     (path, content, result)
                                 },
                                 |(path, content, result)| Message::FileSaved(path, content, result),
@@ -2624,7 +2685,7 @@ impl App {
                     self.pending_sensitive_open = Some(path);
                     return iced::Task::none();
                 }
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::ToggleFileFinder => {
                 self.file_finder_visible = !self.file_finder_visible;
@@ -2785,7 +2846,7 @@ impl App {
                 let path = self.pending_sensitive_open.take();
                 if confirmed {
                     if let Some(path) = path {
-                        return Self::open_path_task(path);
+                        return self.open_workspace_path_task(path);
                     }
                 }
                 iced::Task::none()

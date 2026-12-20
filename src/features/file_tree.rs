@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use crate::vfs::{DirEntry, SharedFs};
+use crate::vfs::{DirEntry, Filesystem, SharedFs};
 
 /// This enum provides the values needed for a file to be registered and accessed
 ///
@@ -159,6 +159,49 @@ pub struct ContextMenuTarget {
     pub position: iced::Point,
 }
 
+/// Creates an empty file (or a folder when `is_folder`) in `parent`, named
+/// "Untitled" or "New Folder" with a number added until the name is free
+pub fn create_untitled_entry(
+    fs: &dyn Filesystem,
+    parent: &Path,
+    is_folder: bool,
+) -> std::io::Result<PathBuf> {
+    let base_name = if is_folder {
+        "New Folder"
+    } else {
+        "Untitled"
+    };
+    let mut candidate = parent.join(base_name);
+    let mut suffix = 2;
+    while fs.exists(&candidate)? {
+        candidate = parent.join(format!("{base_name} {suffix}"));
+        suffix += 1;
+    }
+    if is_folder {
+        fs.create_dir(&candidate)?;
+    } else {
+        fs.create_file(&candidate)?;
+    }
+    Ok(candidate)
+}
+
+/// Renames `old_path` to `new_name` in the same folder and returns the new path
+pub fn rename_entry(
+    fs: &dyn Filesystem,
+    old_path: &Path,
+    new_name: &str,
+) -> Result<PathBuf, String> {
+    let parent = old_path.parent().ok_or_else(|| "Can't rename the root".to_string())?;
+    let new_path = parent.join(new_name);
+    match fs.rename(old_path, &new_path) {
+        Ok(()) => Ok(new_path),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "A file or folder named \"{new_name}\" already exists"
+        )),
+        Err(err) => Err(format!("Rename failed: {err}")),
+    }
+}
+
 /// Builds the entries for a fresh listing, carrying over the children of
 /// folders that were already loaded.
 fn merge_listing(old: &mut [FileEntry], listing: Vec<DirEntry>) -> Vec<FileEntry> {
@@ -213,7 +256,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::vfs::{mock::MockFs, Filesystem};
+    use crate::vfs::mock::MockFs;
 
     fn listing(fs: &MockFs, dir: &str) -> Result<Vec<DirEntry>, String> {
         fs.read_dir(Path::new(dir)).map_err(|e| e.to_string())
@@ -236,6 +279,54 @@ mod tests {
         fs.add_file("/w/node_modules/x/index.js", "");
         fs.add_file("/w/.git/HEAD", "");
         Arc::new(fs)
+    }
+
+    #[test]
+    fn test_create_untitled_entry_picks_a_free_name() -> std::io::Result<()> {
+        let fs = sample();
+        fs.add_file("/w/src/Untitled", "");
+
+        let file = create_untitled_entry(fs.as_ref(), Path::new("/w/src"), false)?;
+        let folder = create_untitled_entry(fs.as_ref(), Path::new("/w/src"), true)?;
+
+        assert_eq!(file, PathBuf::from("/w/src/Untitled 2"));
+        assert_eq!(fs.file(&file), Some(Vec::new()));
+        assert_eq!(folder, PathBuf::from("/w/src/New Folder"));
+        assert!(fs.read_dir(&folder)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn test_create_untitled_entry_offline_fails() {
+        let fs = sample();
+        fs.set_offline(true);
+
+        assert!(create_untitled_entry(fs.as_ref(), Path::new("/w"), false).is_err());
+    }
+
+    #[test]
+    fn test_rename_entry_moves_the_file() -> Result<(), String> {
+        let fs = sample();
+
+        let new_path = rename_entry(fs.as_ref(), Path::new("/w/README.md"), "NOTES.md")?;
+
+        assert_eq!(new_path, PathBuf::from("/w/NOTES.md"));
+        assert_eq!(fs.file("/w/NOTES.md"), Some(Vec::new()));
+        assert_eq!(fs.file("/w/README.md"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn test_rename_entry_refuses_a_taken_name() {
+        let fs = sample();
+
+        let error = rename_entry(fs.as_ref(), Path::new("/w/README.md"), "src");
+
+        assert_eq!(
+            error,
+            Err("A file or folder named \"src\" already exists".to_string())
+        );
+        assert!(fs.file("/w/README.md").is_some());
     }
 
     #[test]

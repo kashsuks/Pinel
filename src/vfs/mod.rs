@@ -110,6 +110,17 @@ pub fn local() -> SharedFs {
     Arc::new(LocalFs)
 }
 
+pub async fn blocking<T, F>(fs: SharedFs, op: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&dyn Filesystem) -> io::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || op(fs.as_ref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// Whether the fuzzy finder's walk skips an entry named `name`.
 pub(crate) fn is_skipped_when_walking(name: &str) -> bool {
     name.starts_with('.') || crate::features::file_tree::IGNORED_DIRS.contains(&name)
@@ -167,6 +178,18 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_blocking_runs_the_operation_and_reports_errors() {
+        let fs = Arc::new(MockFs::new());
+        fs.add_file("/w/a.txt", "hi");
+
+        let read = blocking(fs.clone(), |fs| fs.read_to_string(Path::new("/w/a.txt"))).await;
+        let missing = blocking(fs, |fs| fs.read(Path::new("/w/none"))).await;
+
+        assert_eq!(read, Ok("hi".to_string()));
+        assert!(missing.is_err());
     }
 
     #[test]

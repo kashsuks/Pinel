@@ -38,6 +38,8 @@ pub enum Message {
     CursorPositionTracked(f32, f32),
     FileTreeContextMenuOpen(PathBuf, bool),
     FileTreeContextMenuClose,
+    FileTreeEntryCreated(bool, Result<PathBuf, String>),
+    FileTreeRenamed(PathBuf, Result<PathBuf, String>),
     FileTreeNewFile,
     FileTreeNewFolder,
     /// Create a folder (`true`) or file (`false`) in the project root, from

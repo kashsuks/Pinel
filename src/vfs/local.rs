@@ -30,6 +30,10 @@ impl Filesystem for LocalFs {
         fs::read(path)
     }
 
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
     fn write_atomic(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         crate::fs_util::write_atomic(path, contents)
     }
@@ -83,6 +87,28 @@ mod tests {
 
         let names: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
         assert_eq!(names, [("src", true), ("b.txt", false)]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_read_to_string_rejects_invalid_utf8() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("binary.pdf");
+        let bytes = [0x50, 0x44, 0xFF, 0xFE];
+        fs::write(&path, bytes)?;
+
+        assert!(LocalFs.read_to_string(&path).is_err());
+        assert_eq!(fs::read(&path)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn test_read_to_string_reads_utf8() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("hello.txt");
+        fs::write(&path, "héllo\n")?;
+
+        assert_eq!(LocalFs.read_to_string(&path)?, "héllo\n");
         Ok(())
     }
 
