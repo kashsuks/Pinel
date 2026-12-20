@@ -23,6 +23,10 @@ mod subscriptions;
 mod theme;
 mod tui;
 mod ui;
+// The workspace filesystem is wired into the app in the commits that
+// follow; until then only its tests use it.
+#[allow(dead_code, unused_imports)]
+mod vfs;
 mod wakatime;
 
 const FIRA_CODE_BOLD: &[u8] = include_bytes!("assets/fonts/FiraCode-Bold.ttf");

@@ -14,6 +14,9 @@ use std::{
 
 use anyhow::{bail, Context, Result};
 
+/// Exit code remote scripts use for "the target already exists". ssh keeps
+/// 255 for its own errors.
+const EXIT_EXISTS: i32 = 17;
 /// How long the master waits for the host before giving up.
 const CONNECT_TIMEOUT_SECS: u32 = 15;
 /// Seconds between keepalives on the master connection.
@@ -180,6 +183,60 @@ impl SshSession {
         ensure_success(output, "ssh upload failed")
     }
 
+    /// Renames `from` to `to` unless something is already at `to`.
+    ///
+    /// Returns `false`, changing nothing, when `to` exists.
+    pub fn rename_no_clobber(&self, from: &Path, to: &Path) -> Result<bool> {
+        let to_q = shell_quote(&to.to_string_lossy());
+        let script = format!(
+            "if [ -e {to_q} ] || [ -L {to_q} ]; then exit {EXIT_EXISTS}; fi; mv -- {} {to_q}",
+            shell_quote(&from.to_string_lossy())
+        );
+        self.run_ssh_unless_exists(&script, "ssh rename failed")
+    }
+
+    /// Creates an empty file at `path` unless something is already there.
+    ///
+    /// Returns `false`, changing nothing, when `path` exists.
+    pub fn create_file(&self, path: &Path) -> Result<bool> {
+        let path = shell_quote(&path.to_string_lossy());
+        let script =
+            format!("if [ -e {path} ] || [ -L {path} ]; then exit {EXIT_EXISTS}; fi; : > {path}");
+        self.run_ssh_unless_exists(&script, "ssh create failed")
+    }
+
+    /// Creates the directory `path`.
+    pub fn create_dir(&self, path: &Path) -> Result<()> {
+        let script = format!("mkdir -- {}", shell_quote(&path.to_string_lossy()));
+        self.run_ssh_capture(&script).map(drop)
+    }
+
+    /// Deletes `path` for good, with its contents when it is a directory.
+    pub fn remove(&self, path: &Path, is_dir: bool) -> Result<()> {
+        let flags = if is_dir {
+            "-rf"
+        } else {
+            "-f"
+        };
+        let script = format!("rm {flags} -- {}", shell_quote(&path.to_string_lossy()));
+        self.run_ssh_capture(&script).map(drop)
+    }
+
+    /// Whether anything (including a dangling symlink) is at `path`.
+    pub fn exists(&self, path: &Path) -> Result<bool> {
+        let path = shell_quote(&path.to_string_lossy());
+        let script = format!("if [ -e {path} ] || [ -L {path} ]; then echo y; else echo n; fi");
+        Ok(self.run_ssh_capture(&script)?.trim() == "y")
+    }
+
+    /// Every file under `root`, skipping hidden entries and the folders the
+    /// file tree ignores, found with one remote `find`.
+    pub fn list_files(&self, root: &Path) -> Result<Vec<PathBuf>> {
+        let output = self.run_ssh_bytes(&list_files_script(root))?;
+        let stdout = ensure_success_bytes(output, "ssh file listing failed")?;
+        Ok(parse_find_output(root, &stdout))
+    }
+
     pub fn download_file(&self, remote_path: &Path, local_path: &Path) -> Result<()> {
         let contents = self.read(remote_path)?;
         crate::fs_util::write_atomic(local_path, contents)
@@ -190,6 +247,17 @@ impl SshSession {
         let contents = std::fs::read(local_path)
             .with_context(|| format!("could not read {}", local_path.display()))?;
         self.write_atomic(remote_path, contents)
+    }
+
+    /// Runs a script that exits with [`EXIT_EXISTS`] when its target is
+    /// taken: `Ok(false)` for that, `Ok(true)` for success.
+    fn run_ssh_unless_exists(&self, script: &str, context: &str) -> Result<bool> {
+        let output = self.run_ssh_bytes(script)?;
+        if output.status.code() == Some(EXIT_EXISTS) {
+            return Ok(false);
+        }
+        ensure_success(output, context)?;
+        Ok(true)
     }
 
     fn run_ssh_capture(&self, remote_command: &str) -> Result<String> {
@@ -413,6 +481,33 @@ fn atomic_write_script(path: &Path, len: usize) -> String {
     )
 }
 
+/// The remote `find` behind [`SshSession::list_files`]. It prints paths
+/// relative to `root`, NUL-separated.
+fn list_files_script(root: &Path) -> String {
+    let pruned: Vec<String> = crate::features::file_tree::IGNORED_DIRS
+        .iter()
+        .map(|name| format!("-name {}", shell_quote(name)))
+        .collect();
+    format!(
+        "cd {} && find . \\( \\( -name '.*' ! -name . \\) -o {} \\) -prune \
+         -o \\( -type f -o -type l \\) -print0",
+        shell_quote(&root.to_string_lossy()),
+        pruned.join(" -o ")
+    )
+}
+
+/// Turns `find -print0` output run from `root` into absolute paths, sorted.
+fn parse_find_output(root: &Path, stdout: &[u8]) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = stdout
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .filter_map(|field| std::str::from_utf8(field).ok())
+        .map(|relative| root.join(relative.strip_prefix("./").unwrap_or(relative)))
+        .collect();
+    files.sort();
+    files
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -532,6 +627,55 @@ mod tests {
         let error = SshSession::connect("-oProxyCommand=id").err().expect("must fail");
 
         assert!(error.to_string().contains("must not start with '-'"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_list_files_script_skips_hidden_and_ignored_entries(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for file in [
+            "src/main.rs",
+            ".git/HEAD",
+            "target/x",
+            "node_modules/y",
+            ".env",
+            "a b.txt",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().ok_or("no parent")?)?;
+            std::fs::write(path, "")?;
+        }
+
+        let output = Command::new("sh").arg("-c").arg(list_files_script(root)).output()?;
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            parse_find_output(root, &output.stdout),
+            [root.join("a b.txt"), root.join("src/main.rs")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_parse_find_output_joins_onto_the_root() {
+        let files = parse_find_output(Path::new("/srv/app"), b"./src/main.rs\0./README\0");
+
+        assert_eq!(
+            files,
+            [
+                PathBuf::from("/srv/app/README"),
+                PathBuf::from("/srv/app/src/main.rs")
+            ]
+        );
+    }
+
+    #[test]
+    fn test_parse_find_output_skips_empty_and_non_utf8_names() {
+        let files = parse_find_output(Path::new("/r"), b"\0./ok\0./bad\xff\0");
+
+        assert_eq!(files, [PathBuf::from("/r/ok")]);
     }
 
     #[test]
