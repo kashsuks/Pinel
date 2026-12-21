@@ -59,6 +59,25 @@ fn reveal_label() -> &'static str {
     }
 }
 
+/// the menu opened from the status bar's remote host item
+pub fn view_remote_menu<'a>() -> Element<'a, Message> {
+    let items = column![
+        menu_item(
+            "Open Folder on Remote Host...",
+            Message::RemoteOpenFolderPicker
+        ),
+        seperator(),
+        menu_item_destructive("Disconnect", Message::RemoteDisconnect),
+    ]
+    .spacing(1)
+    .padding(6);
+
+    container(items)
+        .width(Length::Fixed(240.0))
+        .style(context_menu_panel_style)
+        .into()
+}
+
 pub fn view_context_menu<'a>(remote: bool) -> Element<'a, Message> {
     let mut items = column![
         menu_item("New File", Message::FileTreeNewFile),

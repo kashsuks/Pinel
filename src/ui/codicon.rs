@@ -41,6 +41,7 @@ pub enum Codicon {
     Refresh,
     /// `ellipsis`: an overflow menu.
     Ellipsis,
+    Remote,
     /// `symbol-array`.
     SymbolArray,
     /// `symbol-boolean`, also used for null.
@@ -99,6 +100,7 @@ impl Codicon {
             Self::NewFolder => '\u{ea80}',
             Self::Refresh => '\u{eb37}',
             Self::Ellipsis => '\u{ea7c}',
+            Self::Remote => '\u{eb3a}',
             Self::SymbolArray => '\u{ea8a}',
             Self::SymbolBoolean => '\u{ea8f}',
             Self::SymbolClass => '\u{eb5b}',
@@ -151,6 +153,7 @@ mod tests {
             Codicon::NewFolder,
             Codicon::Refresh,
             Codicon::Ellipsis,
+            Codicon::Remote,
         ] {
             assert!(('\u{e000}'..='\u{f8ff}').contains(&icon.char()));
         }

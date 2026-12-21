@@ -63,6 +63,25 @@ impl App {
         stack![backdrop, positioned_menu].into()
     }
 
+    pub(super) fn view_remote_menu_overlay(&self) -> Element<'_, Message> {
+        use iced::widget::{opaque, stack, Space};
+
+        let backdrop = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill))
+            .on_press(Message::RemoteMenuToggle)
+            .on_right_press(Message::RemoteMenuToggle);
+        let menu = container(opaque(crate::ui::view_remote_menu()))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: super::view_editor::status_bar_height() + space_1(),
+                left: space_2(),
+            });
+        stack![backdrop, menu].into()
+    }
+
     /// Returns a window-level ghost element for floating tab drag, or None when not dragging.
     pub(super) fn view_floating_drag_ghost(&self) -> Option<Element<'_, Message>> {
         if !self.editor_preferences.tab_drag_floating {

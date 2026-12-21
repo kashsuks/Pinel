@@ -239,6 +239,12 @@ impl App {
             .unwrap_or_else(|| iced::widget::Space::new().into());
         let with_git_card: Element<'_, Message> = stack![with_drag_ghost, git_card].into();
 
+        let with_git_card: Element<'_, Message> = if self.remote_menu_open {
+            stack![with_git_card, self.view_remote_menu_overlay()].into()
+        } else {
+            with_git_card
+        };
+
         let with_context_menu: Element<'_, Message> = if self.context_menu.is_some() {
             stack![with_git_card, self.view_context_menu_overlay()].into()
         } else {

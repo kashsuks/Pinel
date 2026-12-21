@@ -231,6 +231,7 @@ pub struct App {
     remote: Option<crate::features::remote::RemoteWorkspace>,
     remote_picker: crate::features::remote::RemotePicker,
     recent_remotes: Vec<crate::config::recent_remotes::RecentRemote>,
+    remote_menu_open: bool,
 
     sidebar_visible: bool,
     sidebar_width: f32,
@@ -593,6 +594,7 @@ impl Default for App {
             remote: None,
             remote_picker: crate::features::remote::RemotePicker::default(),
             recent_remotes: crate::config::recent_remotes::load(),
+            remote_menu_open: false,
             sidebar_visible: true,
             sidebar_width: editor_preferences.sidebar_width,
             chat_width: editor_preferences.chat_width,

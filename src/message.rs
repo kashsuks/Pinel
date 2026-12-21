@@ -46,6 +46,7 @@ pub enum Message {
     RemoteConnected(String, Result<crate::ssh::session::SshSession, String>),
     RemoteFolderOpened(String, Result<PathBuf, String>),
     RemoteDisconnect,
+    RemoteMenuToggle,
     CursorPositionTracked(f32, f32),
     FileTreeContextMenuOpen(PathBuf, bool),
     FileTreeContextMenuClose,

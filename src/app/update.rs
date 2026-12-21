@@ -762,7 +762,17 @@ impl App {
                 return iced::Task::none();
             }
         }
+        if matches!(
+            message,
+            Message::RemoteOpenFolderPicker | Message::RemoteDisconnect
+        ) {
+            self.remote_menu_open = false;
+        }
         match message {
+            Message::RemoteMenuToggle => {
+                self.remote_menu_open = !self.remote_menu_open && self.is_remote();
+                iced::Task::none()
+            },
             Message::RemoteConnectStart => self.open_remote_host_picker(),
             Message::RemotePickerInputChanged(input) => self.remote_picker_input_changed(input),
             Message::RemoteConnect(target, folder) => self.connect_remote(target, folder),
