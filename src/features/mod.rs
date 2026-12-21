@@ -20,6 +20,7 @@ pub mod git_graph;
 pub mod icons;
 pub mod lsp;
 pub mod markdown_link;
+pub mod remote;
 pub mod resources;
 pub mod search;
 pub mod syntax;

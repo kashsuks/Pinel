@@ -50,7 +50,7 @@ impl App {
             .on_press(Message::FileTreeContextMenuClose)
             .on_right_press(Message::FileTreeContextMenuClose);
 
-        let positioned_menu = container(opaque(crate::ui::view_context_menu()))
+        let positioned_menu = container(opaque(crate::ui::view_context_menu(self.is_remote())))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(iced::Padding {
@@ -271,6 +271,90 @@ impl App {
         .height(Length::Fill)
         .align_right(Length::Fill)
         .into()
+    }
+
+    pub(super) fn view_remote_picker_overlay(&self) -> Element<'_, Message> {
+        use iced::widget::{center, opaque, stack, Space};
+
+        let picker = &self.remote_picker;
+        let input = ui_text_input(
+            "user@host, host:port, or an ~/.ssh/config alias",
+            &picker.input,
+        )
+        .id(picker.input_id.clone())
+        .on_input(Message::RemotePickerInputChanged)
+        .size(text_lg())
+        .padding(iced::Padding {
+            top: space_4(),
+            right: 18.0,
+            bottom: space_4(),
+            left: 18.0,
+        })
+        .style(search_input_style)
+        .width(Length::Fill);
+
+        let items: Vec<Element<'_, Message>> = picker
+            .suggestions
+            .iter()
+            .enumerate()
+            .map(|(idx, suggestion)| {
+                let is_selected = idx == picker.selected;
+                button(
+                    row![
+                        ui_text(&suggestion.label).size(text_md()).color(if is_selected {
+                            theme().text_primary
+                        } else {
+                            theme().text_muted
+                        }),
+                        Space::new().width(Length::Fill),
+                        ui_text(&suggestion.detail).size(text_xs()).color(theme().text_dim),
+                    ]
+                    .align_y(iced::Alignment::Center),
+                )
+                .style(file_finder_item_style(is_selected))
+                .on_press(Message::RemotePickerChoose(idx))
+                .padding(iced::Padding {
+                    top: 7.0,
+                    right: 10.0,
+                    bottom: 7.0,
+                    left: 10.0,
+                })
+                .width(Length::Fill)
+                .into()
+            })
+            .collect();
+
+        let inner: Element<'_, Message> = if items.is_empty() {
+            input.into()
+        } else {
+            let separator = container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(1.0, 1.0, 1.0, 0.07))),
+                    ..Default::default()
+                });
+            let results = scrollable(column(items).spacing(2).padding(6)).height(Length::Shrink);
+            column![input, separator, results].into()
+        };
+
+        let overlay_box = container(inner)
+            .width(Length::Fixed(520.0))
+            .max_height(440.0)
+            .style(file_finder_panel_style);
+
+        let backdrop = mouse_area(
+            container(Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgba(0.0, 0.0, 0.0, 0.45))),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::EscapePressed);
+
+        stack![backdrop, center(opaque(overlay_box))].into()
     }
 
     pub(super) fn view_command_palette_overlay(&self) -> Element<'_, Message> {

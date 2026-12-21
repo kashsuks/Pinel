@@ -195,7 +195,9 @@ impl App {
                 }
             });
 
-        let base_view: Element<'_, Message> = if self.command_palette.open {
+        let base_view: Element<'_, Message> = if self.remote_picker.open {
+            stack![wrapped, self.view_remote_picker_overlay()].into()
+        } else if self.command_palette.open {
             stack![wrapped, self.view_command_palette_overlay()].into()
         } else if self.fuzzy_finder.open {
             stack![wrapped, self.view_fuzzy_finder_overlay()].into()

@@ -35,6 +35,14 @@ pub enum Message {
     FileTreeLoaded(PathBuf, PathBuf, Result<Vec<crate::vfs::DirEntry>, String>),
 
     FileTreeRefresh,
+
+    RemoteConnectStart,
+    RemotePickerInputChanged(String),
+    RemotePickerChoose(usize),
+    RemoteConnect(String),
+    RemoteConnected(String, Result<crate::ssh::session::SshSession, String>),
+    RemoteFolderOpened(String, Result<PathBuf, String>),
+    RemoteDisconnect,
     CursorPositionTracked(f32, f32),
     FileTreeContextMenuOpen(PathBuf, bool),
     FileTreeContextMenuClose,

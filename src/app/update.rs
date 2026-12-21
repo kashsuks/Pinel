@@ -11,6 +11,10 @@ use crate::features::markdown_link::PreviewLink;
 impl App {
     /// The directory used to refresh status for the workspace or the active standalone file.
     pub(super) fn git_status_directory(&self) -> Option<&Path> {
+        // git should run locally
+        if self.is_remote() {
+            return None;
+        }
         self.file_tree.as_ref().map(|tree| tree.root.as_path()).or_else(|| {
             let tab = self.active_tab.and_then(|index| self.tabs.get(index))?;
             tab.path.is_absolute().then_some(tab.path.as_path())?.parent()
@@ -29,13 +33,19 @@ impl App {
     /// Walks `root` for the search and fuzzy finder file lists off the UI
     /// thread, tagging the result with a fresh generation so stale walks are
     /// dropped.
-    fn index_workspace_task(&mut self, root: PathBuf) -> iced::Task<Message> {
+    pub(super) fn index_workspace_task(&mut self, root: PathBuf) -> iced::Task<Message> {
         self.workspace_index_generation = self.workspace_index_generation.wrapping_add(1);
         let generation = self.workspace_index_generation;
+        let fs = self.workspace_fs();
         iced::Task::perform(
             async move {
                 let walk_root = root.clone();
                 let result = tokio::task::spawn_blocking(move || {
+                    if fs.is_remote() {
+                        // one remote find feeds both lists
+                        let files = fs.walk_files(&walk_root).unwrap_or_default();
+                        return index_from_walk(&walk_root, files);
+                    }
                     (
                         crate::features::search::collect_all_files(&walk_root),
                         crate::features::fuzzy_finder::scan_folder(&walk_root),
@@ -89,7 +99,11 @@ impl App {
     /// running. The result carries a fresh generation and the folder it read,
     /// so it can be dropped if the folder changes before it lands.
     fn git_branch_task(&mut self) -> iced::Task<Message> {
-        let Some(root) = self.file_tree.as_ref().map(|tree| tree.root.clone()) else {
+        let Some(root) = self
+            .git_status_directory()
+            .and(self.file_tree.as_ref())
+            .map(|tree| tree.root.clone())
+        else {
             return iced::Task::none();
         };
         if !self.git_branch_guard.try_start() {
@@ -438,7 +452,7 @@ impl App {
 
     /// Blurs the active editor so keys the palette's input doesn't consume
     /// (arrows, Enter, Home/End...) don't also move the editor cursor.
-    fn blur_editor_for_palette(&mut self) {
+    pub(super) fn blur_editor_for_palette(&mut self) {
         if let Some(TabKind::Editor {
             ref mut code_editor,
             ..
@@ -495,7 +509,8 @@ impl App {
 
     pub(super) fn toggle_terminal_panel(&mut self) -> iced::Task<Message> {
         if self.terminal_pane.is_none() {
-            if let Some(ref tree) = self.file_tree {
+            // the terminal is local so a remote folder isnt its directory
+            if let Some(tree) = self.file_tree.as_ref().filter(|_| self.remote.is_none()) {
                 self.terminal.set_directory(tree.root.clone());
             }
             self.terminal.toggle();
@@ -521,7 +536,7 @@ impl App {
 
     /// Closes the tab at `idx`, releasing its resources and keeping
     /// `active_tab` pointing at a valid tab. Out-of-range indices are a no-op.
-    fn close_tab(&mut self, idx: usize, remember: bool) {
+    pub(super) fn close_tab(&mut self, idx: usize, remember: bool) {
         if idx >= self.tabs.len() {
             return;
         }
@@ -739,7 +754,27 @@ impl App {
     }
 
     pub(super) fn update_message(&mut self, message: Message) -> iced::Task<Message> {
+        if self.is_remote() {
+            if let Some(action) = super::remote::local_only_action(&message) {
+                self.notification = Some(Notification::error(format!(
+                    "{action} isn't available while attached to a remote host"
+                )));
+                return iced::Task::none();
+            }
+        }
         match message {
+            Message::RemoteConnectStart => self.open_remote_host_picker(),
+            Message::RemotePickerInputChanged(input) => {
+                self.remote_picker.set_input(input, &self.recent_remotes);
+                iced::Task::none()
+            },
+            Message::RemotePickerChoose(index) => self.choose_remote_picker_row(index),
+            Message::RemoteConnect(target) => self.connect_remote(target),
+            Message::RemoteConnected(target, result) => self.remote_connected(target, result),
+            Message::RemoteFolderOpened(target, result) => {
+                self.remote_folder_opened(target, result)
+            },
+            Message::RemoteDisconnect => self.disconnect_remote(),
             Message::ModifierStateChanged(modifiers) => {
                 self.modifier_state = modifiers;
                 iced::Task::none()
@@ -1432,7 +1467,7 @@ impl App {
                 self.vim_refresh_cursor_style();
 
                 // Attach LSP client to the editor
-                if self.lsp_enabled && opened_path.is_absolute() {
+                if self.lsp_enabled && opened_path.is_absolute() && !self.is_remote() {
                     if let Some(language) = iced_code_editor::lsp_language_for_path(&opened_path) {
                         self.dev_log(format!(
                             "LSP: Attempting to attach {} server for {}",
@@ -1533,40 +1568,41 @@ impl App {
                     };
 
                     // Create LSP client if needed (before mutable borrow)
-                    let lsp_client_data = if self.lsp_enabled && tab_path.is_absolute() {
-                        if let Some(server_key) = has_lsp {
-                            self.dev_log(format!(
-                                "LSP: Reattaching {} server for {}",
-                                server_key,
-                                tab_path.display()
-                            ));
-                            let root_hint = tab_path.parent();
-                            match self.lsp.create_client(server_key, root_hint) {
-                                Ok(client) => {
-                                    let uri = crate::features::lsp::document_uri(&tab_path);
-                                    if let Some(language) =
-                                        iced_code_editor::lsp_language_for_path(&tab_path)
-                                    {
-                                        let document = iced_code_editor::LspDocument::new(
-                                            uri,
-                                            language.language_id,
-                                        );
-                                        Some((client, document, server_key))
-                                    } else {
+                    let lsp_client_data =
+                        if self.lsp_enabled && tab_path.is_absolute() && !self.is_remote() {
+                            if let Some(server_key) = has_lsp {
+                                self.dev_log(format!(
+                                    "LSP: Reattaching {} server for {}",
+                                    server_key,
+                                    tab_path.display()
+                                ));
+                                let root_hint = tab_path.parent();
+                                match self.lsp.create_client(server_key, root_hint) {
+                                    Ok(client) => {
+                                        let uri = crate::features::lsp::document_uri(&tab_path);
+                                        if let Some(language) =
+                                            iced_code_editor::lsp_language_for_path(&tab_path)
+                                        {
+                                            let document = iced_code_editor::LspDocument::new(
+                                                uri,
+                                                language.language_id,
+                                            );
+                                            Some((client, document, server_key))
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                    Err(e) => {
+                                        self.dev_log(format!("LSP: Failed to reattach: {}", e));
                                         None
-                                    }
-                                },
-                                Err(e) => {
-                                    self.dev_log(format!("LSP: Failed to reattach: {}", e));
-                                    None
-                                },
+                                    },
+                                }
+                            } else {
+                                None
                             }
                         } else {
                             None
-                        }
-                    } else {
-                        None
-                    };
+                        };
 
                     // Now attach to the tab
                     if let Some(tab) = self.tabs.get_mut(idx) {
@@ -2772,6 +2808,10 @@ impl App {
                 iced::widget::operation::focus(self.fuzzy_finder.input_id.clone())
             },
             Message::FuzzyFinderNavigate(delta) => {
+                if self.remote_picker.open {
+                    self.remote_picker.navigate(delta);
+                    return iced::Task::none();
+                }
                 if self.command_palette.open {
                     let count = self.command_palette.filtered_commands.len();
                     if count == 0 {
@@ -2790,6 +2830,9 @@ impl App {
                 iced::Task::none()
             },
             Message::FuzzyFinderSelect => {
+                if self.remote_picker.open {
+                    return self.choose_remote_picker_row(self.remote_picker.selected);
+                }
                 if self.command_palette.open {
                     if let Some(cmd) =
                         self.command_palette.filtered_commands.get(self.command_palette_selected)
@@ -2815,6 +2858,8 @@ impl App {
                 } else if self.lsp_overlay.completion_visible || self.lsp_overlay.hover_visible {
                     self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                     self.pending_hover_request = None;
+                } else if self.remote_picker.open {
+                    self.remote_picker.close();
                 } else if self.command_palette.open {
                     self.close_command_palette();
                 } else if self.pending_sensitive_open.is_some() {
@@ -2853,7 +2898,8 @@ impl App {
             },
             Message::ToggleCommandPalette => {
                 let include_markdown_render = self.active_tab_supports_markdown_preview();
-                self.command_palette.toggle(include_markdown_render);
+                let include_disconnect = self.is_remote();
+                self.command_palette.toggle(include_markdown_render, include_disconnect);
                 self.command_palette_selected = 0;
                 if self.command_palette.open {
                     self.blur_editor_for_palette();
@@ -2864,8 +2910,10 @@ impl App {
             },
             Message::CommandPaletteQueryChanged(query) => {
                 self.command_palette.input = query;
-                self.command_palette
-                    .filter_commands(self.active_tab_supports_markdown_preview());
+                self.command_palette.filter_commands(
+                    self.active_tab_supports_markdown_preview(),
+                    self.is_remote(),
+                );
                 self.command_palette_selected = 0;
                 iced::widget::operation::focus(self.command_palette_input_id.clone())
             },
@@ -4404,9 +4452,41 @@ fn active_tab_after_close(active: Option<usize>, closed: usize, remaining: usize
     }
 }
 
+/// builds the search and fuzzy finder lists from a remote walk of `root`
+fn index_from_walk(root: &Path, files: Vec<PathBuf>) -> crate::message::WorkspaceIndex {
+    let mut search = Vec::with_capacity(files.len());
+    let mut fuzzy = Vec::with_capacity(files.len());
+    for path in files {
+        let display = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().to_string();
+        search.push((display.clone(), path.clone()));
+        fuzzy.push(crate::features::fuzzy_finder::FileEntry {
+            path,
+            display_name: display,
+        });
+    }
+    (search, fuzzy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_index_from_walk_shows_paths_relative_to_the_root() {
+        let (search, fuzzy) = index_from_walk(
+            Path::new("/srv/app"),
+            vec![PathBuf::from("/srv/app/src/main.rs")],
+        );
+
+        assert_eq!(
+            search,
+            [(
+                "src/main.rs".to_string(),
+                PathBuf::from("/srv/app/src/main.rs")
+            )]
+        );
+        assert_eq!(fuzzy[0].display_name, "src/main.rs");
+    }
 
     fn editor_tab(path: &str, content: &str) -> Tab {
         Tab {

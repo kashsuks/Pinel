@@ -124,6 +124,12 @@ impl App {
             "Go to Definition" => {
                 return iced::Task::perform(async {}, |_| Message::GoToDefinition);
             },
+            "Connect to Remote Host..." => {
+                return self.open_remote_host_picker();
+            },
+            "Disconnect from Remote Host" => {
+                return self.disconnect_remote();
+            },
             // Anything else may be a command registered by init.lua.
             other => {
                 let task = self.run_user_command(other);

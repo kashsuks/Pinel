@@ -40,6 +40,7 @@ use crate::{
 
 mod commands;
 mod lifecycle;
+mod remote;
 mod subscription;
 mod update;
 mod updates;
@@ -226,6 +227,10 @@ pub struct App {
     cursor_col: usize,
 
     file_tree: Option<FileTree>,
+
+    remote: Option<crate::features::remote::RemoteWorkspace>,
+    remote_picker: crate::features::remote::RemotePicker,
+    recent_remotes: Vec<crate::config::recent_remotes::RecentRemote>,
 
     sidebar_visible: bool,
     sidebar_width: f32,
@@ -585,6 +590,9 @@ impl Default for App {
             cursor_line: 1,
             cursor_col: 1,
             file_tree: None,
+            remote: None,
+            remote_picker: crate::features::remote::RemotePicker::default(),
+            recent_remotes: crate::config::recent_remotes::load(),
             sidebar_visible: true,
             sidebar_width: editor_preferences.sidebar_width,
             chat_width: editor_preferences.chat_width,
@@ -1675,7 +1683,7 @@ impl App {
     }
 
     pub(super) fn sync_session_state(&mut self) {
-        if !self.persist_session {
+        if !self.persist_session || self.remote.is_some() {
             return;
         }
 

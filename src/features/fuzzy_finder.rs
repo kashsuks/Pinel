@@ -21,6 +21,7 @@ pub struct FuzzyFinder {
     pub selected_index: usize,
     pub preview_cache: Option<(PathBuf, String)>, // Cached preview: (path that was loaded, file content string)
     pub input_id: iced::widget::Id,
+    pub remote: bool,
 }
 
 impl Default for FuzzyFinder {
@@ -34,6 +35,7 @@ impl Default for FuzzyFinder {
             selected_index: 0,
             preview_cache: None,
             input_id: iced::widget::Id::unique(),
+            remote: false,
         }
     }
 }
@@ -66,6 +68,14 @@ impl FuzzyFinder {
         self.open = false;
         self.input.clear();
         self.filtered_files = self.all_files.clone();
+        self.selected_index = 0;
+        self.preview_cache = None;
+    }
+
+    pub fn clear_folder(&mut self) {
+        self.current_folder = None;
+        self.all_files.clear();
+        self.filtered_files.clear();
         self.selected_index = 0;
         self.preview_cache = None;
     }
@@ -142,6 +152,13 @@ impl FuzzyFinder {
             if cached_path == &entry.path {
                 return;
             }
+        }
+        if self.remote {
+            self.preview_cache = Some((
+                entry.path.clone(),
+                String::from("[preview isn't available for remote files]"),
+            ));
+            return;
         }
         // Read first ~200 lines for preview (no need to load huge files)
         let content = fs::read_to_string(&entry.path)

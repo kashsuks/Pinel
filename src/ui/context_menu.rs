@@ -59,25 +59,28 @@ fn reveal_label() -> &'static str {
     }
 }
 
-pub fn view_context_menu<'a>() -> Element<'a, Message> {
-    let items = column![
+pub fn view_context_menu<'a>(remote: bool) -> Element<'a, Message> {
+    let mut items = column![
         menu_item("New File", Message::FileTreeNewFile),
         menu_item("New Folder", Message::FileTreeNewFolder),
         seperator(),
         menu_item("Rename...", Message::FileTreeRenameStart),
         seperator(),
-        menu_item(reveal_label(), Message::FileTreeReveal),
-        menu_item("Copy Path", Message::FileTreeCopyPath),
-        seperator(),
-        menu_item_destructive("Delete", Message::FileTreeDelete),
-    ]
-    .spacing(1)
-    .padding(iced::Padding {
-        top: 6.0,
-        right: 6.0,
-        bottom: 6.0,
-        left: 6.0,
-    });
+    ];
+    if !remote {
+        items = items.push(menu_item(reveal_label(), Message::FileTreeReveal));
+    }
+    let items = items
+        .push(menu_item("Copy Path", Message::FileTreeCopyPath))
+        .push(seperator())
+        .push(menu_item_destructive("Delete", Message::FileTreeDelete))
+        .spacing(1)
+        .padding(iced::Padding {
+            top: 6.0,
+            right: 6.0,
+            bottom: 6.0,
+            left: 6.0,
+        });
 
     container(items)
         .width(Length::Fixed(220.0))
