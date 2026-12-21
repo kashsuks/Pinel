@@ -764,11 +764,18 @@ impl App {
         }
         if matches!(
             message,
-            Message::RemoteOpenFolderPicker | Message::RemoteDisconnect
+            Message::RemoteOpenFolderPicker | Message::RemoteDisconnect | Message::RemoteReconnect
         ) {
             self.remote_menu_open = false;
         }
         match message {
+            Message::RemoteHealthTick => self.remote_health_check_task(),
+            Message::RemoteHealthChecked(target, result) => {
+                self.remote_health_checked(target, result);
+                iced::Task::none()
+            },
+            Message::RemoteReconnect => self.reconnect_remote(),
+            Message::RemoteReconnected(target, result) => self.remote_reconnected(target, result),
             Message::RemoteMenuToggle => {
                 self.remote_menu_open = !self.remote_menu_open && self.is_remote();
                 iced::Task::none()
@@ -1194,6 +1201,7 @@ impl App {
                     let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
                     self.notification =
                         Some(Notification::error(format!("Can't list {name}: {err}")));
+                    return self.after_remote_io_error();
                 }
                 iced::Task::none()
             },
@@ -1951,6 +1959,10 @@ impl App {
                             if path == Path::new("untitled") {
                                 return iced::Task::perform(async {}, |_| Message::SaveAs);
                             }
+                            if let Some(reason) = self.remote_save_blocked() {
+                                self.notification = Some(Notification::error(reason));
+                                return iced::Task::none();
+                            }
                             let write_path = path.clone();
                             let write_content = content.clone();
                             let fs = self.workspace_fs();
@@ -2028,7 +2040,13 @@ impl App {
             },
             Message::FileSaved(path, saved_content, result) => {
                 match result {
-                    Err(e) => eprintln!("Failed to save {}: {}", path.display(), e),
+                    Err(e) => {
+                        eprintln!("Failed to save {}: {}", path.display(), e);
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        self.notification =
+                            Some(Notification::error(format!("Couldn't save {name}: {e}")));
+                        return self.after_remote_io_error();
+                    },
                     Ok(()) => {
                         mark_tab_saved(&mut self.tabs, &path, &saved_content);
                         self.queue_event(
@@ -3810,7 +3828,8 @@ impl App {
                 definition_task
             },
             Message::AutosaveTick => {
-                if !self.editor_preferences.autosave_enabled {
+                if !self.editor_preferences.autosave_enabled || self.remote_save_blocked().is_some()
+                {
                     return iced::Task::none();
                 }
 
@@ -3873,6 +3892,7 @@ impl App {
                         tab.autosave_requested_at = Some(Instant::now());
                         self.notification =
                             Some(Notification::error(format!("Autosave failed: {err}")));
+                        return self.after_remote_io_error();
                     },
                 }
 

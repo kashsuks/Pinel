@@ -60,17 +60,23 @@ fn reveal_label() -> &'static str {
 }
 
 /// the menu opened from the status bar's remote host item
-pub fn view_remote_menu<'a>() -> Element<'a, Message> {
-    let items = column![
-        menu_item(
+pub fn view_remote_menu<'a>(connected: bool) -> Element<'a, Message> {
+    let mut items = column![];
+    if connected {
+        items = items.push(menu_item(
             "Open Folder on Remote Host...",
-            Message::RemoteOpenFolderPicker
-        ),
-        seperator(),
-        menu_item_destructive("Disconnect", Message::RemoteDisconnect),
-    ]
-    .spacing(1)
-    .padding(6);
+            Message::RemoteOpenFolderPicker,
+        ));
+    }
+    let items = items
+        .push(menu_item("Reconnect", Message::RemoteReconnect))
+        .push(seperator())
+        .push(menu_item_destructive(
+            "Disconnect",
+            Message::RemoteDisconnect,
+        ))
+        .spacing(1)
+        .padding(6);
 
     container(items)
         .width(Length::Fixed(240.0))

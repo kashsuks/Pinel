@@ -8,6 +8,7 @@ use crate::vfs::DirEntry;
 pub enum ConnectionState {
     Connecting,
     Connected,
+    Disconnected(String),
 }
 
 #[derive(Debug)]
@@ -17,6 +18,7 @@ pub struct RemoteWorkspace {
     pub session: Option<SshSession>,
     pub home: Option<PathBuf>,
     pub pending_folder: Option<PathBuf>,
+    health_check_in_flight: bool,
 }
 
 impl RemoteWorkspace {
@@ -27,6 +29,60 @@ impl RemoteWorkspace {
             session: None,
             home: None,
             pending_folder,
+            health_check_in_flight: false,
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.state == ConnectionState::Connected
+    }
+
+    pub fn start_health_check(&mut self) -> Option<SshSession> {
+        if !self.is_connected() || self.health_check_in_flight {
+            return None;
+        }
+        let session = self.session.clone()?;
+        self.health_check_in_flight = true;
+        Some(session)
+    }
+
+    pub fn finish_health_check(&mut self, result: Result<(), String>) -> bool {
+        self.health_check_in_flight = false;
+        match result {
+            Err(reason) if self.is_connected() => {
+                self.mark_disconnected(reason);
+                true
+            },
+            _ => false,
+        }
+    }
+
+    pub fn mark_disconnected(&mut self, reason: String) {
+        self.state = ConnectionState::Disconnected(reason);
+        self.session = None;
+    }
+
+    pub fn begin_reconnect(&mut self) -> Option<String> {
+        if self.state == ConnectionState::Connecting {
+            return None;
+        }
+        self.state = ConnectionState::Connecting;
+        self.session = None;
+        self.health_check_in_flight = false;
+        Some(self.target.clone())
+    }
+
+    pub fn finish_reconnect(&mut self, result: Result<SshSession, String>) -> Option<SshSession> {
+        match result {
+            Ok(session) => {
+                self.state = ConnectionState::Connected;
+                self.session = Some(session.clone());
+                Some(session)
+            },
+            Err(reason) => {
+                self.state = ConnectionState::Disconnected(reason);
+                None
+            },
         }
     }
 }
@@ -374,6 +430,62 @@ Match host foo
     #[test]
     fn test_parse_ssh_config_hosts_empty_file() {
         assert!(parse_ssh_config_hosts("").is_empty());
+    }
+
+    fn connected_without_session() -> RemoteWorkspace {
+        let mut workspace = RemoteWorkspace::connecting("me@box".into(), None);
+        workspace.state = ConnectionState::Connected;
+        workspace
+    }
+
+    #[test]
+    fn test_finish_health_check_failure_marks_disconnected_once() {
+        let mut workspace = connected_without_session();
+
+        assert!(workspace.finish_health_check(Err("Broken pipe".into())));
+        assert_eq!(
+            workspace.state,
+            ConnectionState::Disconnected("Broken pipe".into())
+        );
+        assert!(
+            !workspace.finish_health_check(Err("again".into())),
+            "already disconnected"
+        );
+    }
+
+    #[test]
+    fn test_finish_health_check_success_keeps_connected() {
+        let mut workspace = connected_without_session();
+
+        assert!(!workspace.finish_health_check(Ok(())));
+        assert!(workspace.is_connected());
+    }
+
+    #[test]
+    fn test_start_health_check_needs_a_live_session() {
+        let mut workspace = connected_without_session();
+        assert!(
+            workspace.start_health_check().is_none(),
+            "no session to check"
+        );
+
+        workspace.mark_disconnected("gone".into());
+        assert!(workspace.start_health_check().is_none());
+    }
+
+    #[test]
+    fn test_reconnect_runs_once_and_failure_stays_disconnected() {
+        let mut workspace = connected_without_session();
+        workspace.mark_disconnected("gone".into());
+
+        assert_eq!(workspace.begin_reconnect(), Some("me@box".into()));
+        assert_eq!(workspace.begin_reconnect(), None, "already reconnecting");
+        assert!(workspace.finish_reconnect(Err("timed out".into())).is_none());
+        assert_eq!(
+            workspace.state,
+            ConnectionState::Disconnected("timed out".into())
+        );
+        assert_eq!(workspace.begin_reconnect(), Some("me@box".into()));
     }
 
     #[test]

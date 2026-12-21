@@ -26,6 +26,7 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Connect to Remote Host...",
     "Disconnect from Remote Host",
     "Open Folder on Remote Host...",
+    "Reconnect to Remote Host",
 ];
 
 #[derive(Clone, Debug)]
@@ -140,6 +141,10 @@ impl CommandPalette {
             commands.push(Command {
                 name: "Open Folder on Remote Host...".to_string(),
                 description: "Open another folder on the connected host".to_string(),
+            });
+            commands.push(Command {
+                name: "Reconnect to Remote Host".to_string(),
+                description: "Connect to the remote host again after the link dropped".to_string(),
             });
             commands.push(Command {
                 name: "Disconnect from Remote Host".to_string(),

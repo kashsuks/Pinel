@@ -81,6 +81,10 @@ impl FileTree {
         self.fs.clone()
     }
 
+    pub fn set_fs(&mut self, fs: SharedFs) {
+        self.fs = fs;
+    }
+
     /// Expands or collapses `path`. Returns `path` when it still has to be
     /// listed.
     pub fn toggle_folder(&mut self, path: &Path) -> Option<PathBuf> {

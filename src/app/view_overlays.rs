@@ -69,7 +69,8 @@ impl App {
         let backdrop = mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill))
             .on_press(Message::RemoteMenuToggle)
             .on_right_press(Message::RemoteMenuToggle);
-        let menu = container(opaque(crate::ui::view_remote_menu()))
+        let connected = self.remote.as_ref().is_some_and(|remote| remote.is_connected());
+        let menu = container(opaque(crate::ui::view_remote_menu(connected)))
             .width(Length::Fill)
             .height(Length::Fill)
             .align_bottom(Length::Fill)

@@ -989,6 +989,10 @@ impl App {
                 item_color,
             ),
             ConnectionState::Connected => (format!("SSH: {}", remote.target), item_color),
+            ConnectionState::Disconnected(_) => (
+                format!("SSH: {} (disconnected)", remote.target),
+                theme().error,
+            ),
         };
         let label = truncate_subject(&label, STATUS_REMOTE_MAX_CHARS);
         button(

@@ -48,6 +48,10 @@ impl App {
             );
         }
 
+        if self.remote.as_ref().is_some_and(|remote| remote.is_connected()) {
+            subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::RemoteHealthTick));
+        }
+
         if self.editor_preferences.discord_rpc_enabled {
             // 15s matches discords own recommended rich presence update rate
             subs.push(iced::time::every(Duration::from_secs(15)).map(|_| Message::DiscordRpcTick));

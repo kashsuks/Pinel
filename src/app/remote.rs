@@ -85,6 +85,10 @@ impl App {
                 self.remote_picker.close();
                 self.connect_remote(target, None)
             },
+            Some(PickerAction::OpenFolder(_)) if self.remote_save_blocked().is_some() => {
+                self.notification = self.remote_save_blocked().map(Notification::error);
+                iced::Task::none()
+            },
             Some(PickerAction::OpenFolder(folder)) => {
                 self.remote_picker.close();
                 self.open_remote_folder(folder)
@@ -263,6 +267,97 @@ impl App {
             self.load_tree_dirs_task(vec![root.clone()]),
             self.index_workspace_task(root),
         ])
+    }
+
+    /// checks the link off the UI thread, unless a check is running or the
+    /// window isn't connected
+    pub(super) fn remote_health_check_task(&mut self) -> iced::Task<Message> {
+        let Some(workspace) = self.remote.as_mut() else {
+            return iced::Task::none();
+        };
+        let Some(session) = workspace.start_health_check() else {
+            return iced::Task::none();
+        };
+        let target = workspace.target.clone();
+        iced::Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || session.check())
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|result| result.map_err(|e| format!("{e:#}")))
+            },
+            move |result| Message::RemoteHealthChecked(target.clone(), result),
+        )
+    }
+
+    pub(super) fn remote_health_checked(&mut self, target: String, result: Result<(), String>) {
+        let Some(workspace) = self.remote.as_mut().filter(|r| r.target == target) else {
+            return;
+        };
+        if workspace.finish_health_check(result) {
+            let reason = match &workspace.state {
+                ConnectionState::Disconnected(reason) => reason.clone(),
+                _ => String::new(),
+            };
+            self.notification = Some(Notification::error(format!(
+                "Lost the connection to {target}: {reason}. Unsaved changes are kept; \
+                 choose Reconnect from the status bar."
+            )));
+        }
+    }
+
+    /// when a remote read or write fails, checks whether the link is down
+    /// so the window can show it as disconnected
+    pub(super) fn after_remote_io_error(&mut self) -> iced::Task<Message> {
+        if self.workspace_fs().is_remote() {
+            self.remote_health_check_task()
+        } else {
+            iced::Task::none()
+        }
+    }
+
+    pub(super) fn remote_save_blocked(&self) -> Option<String> {
+        let remote = self.remote.as_ref()?;
+        (!remote.is_connected())
+            .then(|| format!("Not connected to {}. Reconnect to save.", remote.target))
+    }
+
+    pub(super) fn reconnect_remote(&mut self) -> iced::Task<Message> {
+        let Some(target) = self.remote.as_mut().and_then(RemoteWorkspace::begin_reconnect) else {
+            return iced::Task::none();
+        };
+        self.notification = Some(Notification::info(format!("Reconnecting to {target}...")));
+        iced::Task::perform(remote::connect(target.clone()), move |result| {
+            Message::RemoteReconnected(target.clone(), result)
+        })
+    }
+
+    /// takes in a reconnect where on succeess the tree reads through the new
+    /// connection and pending autosves go out again
+    pub(super) fn remote_reconnected(
+        &mut self,
+        target: String,
+        result: Result<SshSession, String>,
+    ) -> iced::Task<Message> {
+        let Some(workspace) = self.remote.as_mut().filter(|r| r.target == target) else {
+            return iced::Task::none();
+        };
+        let error = result.as_ref().err().cloned();
+        let Some(session) = workspace.finish_reconnect(result) else {
+            self.notification = Some(Notification::error(format!(
+                "Couldn't reconnect to {target}: {}",
+                error.unwrap_or_default()
+            )));
+            return iced::Task::none();
+        };
+        self.notification = Some(Notification::success(format!("Reconnected to {target}")));
+        match self.file_tree.as_mut() {
+            Some(tree) => {
+                tree.set_fs(Arc::new(crate::vfs::RemoteFs::new(session)));
+                self.refresh_file_tree()
+            },
+            None => iced::Task::none(),
+        }
     }
 
     pub(super) fn disconnect_remote(&mut self) -> iced::Task<Message> {

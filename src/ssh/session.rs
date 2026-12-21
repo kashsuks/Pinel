@@ -102,6 +102,19 @@ impl SshSession {
         &self.inner.target
     }
 
+    pub fn check(&self) -> Result<()> {
+        match &self.inner.control {
+            Some(control) => {
+                let output = control_command(&control.path, self.target(), "check")
+                    .stdin(Stdio::null())
+                    .output()
+                    .with_context(|| format!("failed to launch ssh for {}", self.target()))?;
+                ensure_success(output, "the ssh connection was lost")
+            },
+            None => self.run_ssh_capture("true").map(drop),
+        }
+    }
+
     pub fn canonicalize(&self, path: &str) -> Result<PathBuf> {
         let output = self.run_ssh_capture(&format!("cd {} && pwd -P", shell_quote(path)))?;
         let canonical = output.trim();
