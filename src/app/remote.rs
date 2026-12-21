@@ -22,14 +22,77 @@ impl App {
         iced::widget::operation::focus(self.remote_picker.input_id.clone())
     }
 
+    /// the host this window is attached to once connected
+    pub(super) fn connected_remote_target(&self) -> Option<&str> {
+        self.remote
+            .as_ref()
+            .filter(|remote| remote.state == ConnectionState::Connected)
+            .map(|remote| remote.target.as_str())
+    }
+
+    fn remote_session(&self) -> Option<SshSession> {
+        self.remote
+            .as_ref()
+            .filter(|remote| remote.state == ConnectionState::Connected)
+            .and_then(|remote| remote.session.clone())
+    }
+
+    pub(super) fn open_remote_folder_picker(&mut self) -> iced::Task<Message> {
+        let Some((target, home)) = self.remote.as_ref().and_then(|remote| {
+            let home = remote.home.clone()?;
+            (remote.state == ConnectionState::Connected).then(|| (remote.target.clone(), home))
+        }) else {
+            self.notification = Some(Notification::error("Connect to a remote host first"));
+            return iced::Task::none();
+        };
+
+        let recent =
+            crate::config::recent_remotes::folders_for(&self.recent_remotes, &target).to_vec();
+        self.remote_picker.open_folders(home, recent);
+        iced::Task::batch([
+            self.remote_picker_listing_task(),
+            iced::widget::operation::focus(self.remote_picker.input_id.clone()),
+        ])
+    }
+
+    /// lists the folder the picker's input points into, for autocompletion
+    /// when it hasnt been listed yet
+    pub(super) fn remote_picker_listing_task(&mut self) -> iced::Task<Message> {
+        let Some(session) = self.remote_session() else {
+            return iced::Task::none();
+        };
+        let Some(dir) = self.remote_picker.take_listing_request() else {
+            return iced::Task::none();
+        };
+        let fs: crate::vfs::SharedFs = Arc::new(crate::vfs::RemoteFs::new(session));
+        let list_dir = dir.clone();
+        iced::Task::perform(
+            crate::vfs::blocking(fs, move |fs| fs.read_dir(&list_dir)),
+            move |result| Message::RemoteFolderListing(dir.clone(), result),
+        )
+    }
+
+    pub(super) fn remote_picker_input_changed(&mut self, input: String) -> iced::Task<Message> {
+        self.remote_picker.set_input(input, &self.recent_remotes);
+        self.remote_picker_listing_task()
+    }
+
     // what the picker row at `index` does
     pub(super) fn choose_remote_picker_row(&mut self, index: usize) -> iced::Task<Message> {
         self.remote_picker.selected = index;
         match self.remote_picker.selected_action() {
             Some(PickerAction::Connect(target)) => {
                 self.remote_picker.close();
-                self.connect_remote(target)
+                self.connect_remote(target, None)
             },
+            Some(PickerAction::OpenFolder(folder)) => {
+                self.remote_picker.close();
+                self.open_remote_folder(folder)
+            },
+            Some(PickerAction::Complete(input)) => iced::Task::batch([
+                self.remote_picker_input_changed(input),
+                iced::widget::operation::focus(self.remote_picker.input_id.clone()),
+            ]),
             None => iced::Task::none(),
         }
     }
@@ -38,8 +101,18 @@ impl App {
     ///
     /// refused while local tabs have unsaved changes (they close when the
     /// window switches to the host) or while attached to another host
-    pub(super) fn connect_remote(&mut self, target: String) -> iced::Task<Message> {
+    pub(super) fn connect_remote(
+        &mut self,
+        target: String,
+        folder: Option<PathBuf>,
+    ) -> iced::Task<Message> {
         let target = remote::normalize_target(&target);
+        if self.connected_remote_target() == Some(target.as_str()) {
+            return match folder {
+                Some(folder) => self.open_remote_folder(folder.to_string_lossy().into_owned()),
+                None => self.open_remote_folder_picker(),
+            };
+        }
         if let Some(current) = &self.remote {
             self.notification = Some(Notification::error(format!(
                 "Already attached to {}. Disconnect first.",
@@ -57,7 +130,7 @@ impl App {
             return iced::Task::none();
         }
 
-        self.remote = Some(RemoteWorkspace::connecting(target.clone()));
+        self.remote = Some(RemoteWorkspace::connecting(target.clone(), folder));
         self.notification = Some(Notification::info(format!("Connecting to {target}...")));
         iced::Task::perform(remote::connect(target.clone()), move |result| {
             Message::RemoteConnected(target.clone(), result)
@@ -96,21 +169,63 @@ impl App {
 
         // start in the remote home folder, ssh logs in there
         iced::Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || session.canonicalize("."))
-                    .await
-                    .map_err(|e| e.to_string())
-                    .and_then(|result| result.map_err(|e| format!("{e:#}")))
-            },
-            move |result| Message::RemoteFolderOpened(target.clone(), result),
+            Self::canonicalize_remote(session, ".".to_string()),
+            move |result| Message::RemoteHomeResolved(target.clone(), result),
         )
+    }
+
+    async fn canonicalize_remote(session: SshSession, path: String) -> Result<PathBuf, String> {
+        tokio::task::spawn_blocking(move || session.canonicalize(&path))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|result| result.map_err(|e| format!("{e:#}")))
+    }
+
+    pub(super) fn remote_home_resolved(
+        &mut self,
+        target: String,
+        result: Result<PathBuf, String>,
+    ) -> iced::Task<Message> {
+        let Some(workspace) = self.remote.as_mut().filter(|r| r.target == target) else {
+            return iced::Task::none();
+        };
+        let home = match result {
+            Ok(home) => home,
+            Err(err) => {
+                self.notification = Some(Notification::error(format!(
+                    "Can't find the remote home folder: {err}"
+                )));
+                PathBuf::from("/")
+            },
+        };
+        workspace.home = Some(home);
+        match workspace.pending_folder.take() {
+            Some(folder) => self.open_remote_folder(folder.to_string_lossy().into_owned()),
+            None => self.open_remote_folder_picker(),
+        }
+    }
+
+    pub(super) fn open_remote_folder(&mut self, input: String) -> iced::Task<Message> {
+        let Some((target, session, home)) = self.remote.as_ref().and_then(|remote| {
+            Some((
+                remote.target.clone(),
+                remote.session.clone()?,
+                remote.home.clone()?,
+            ))
+        }) else {
+            return iced::Task::none();
+        };
+        let path = remote::expand_remote_path(&input, &home).to_string_lossy().into_owned();
+        iced::Task::perform(Self::canonicalize_remote(session, path), move |result| {
+            Message::RemoteFolderOpened(target.clone(), result)
+        })
     }
 
     /// make the remote folder at `root` the workspace
     pub(super) fn remote_folder_opened(
         &mut self,
         target: String,
-        result: Result<std::path::PathBuf, String>,
+        result: Result<PathBuf, String>,
     ) -> iced::Task<Message> {
         let Some(session) = self
             .remote
@@ -128,6 +243,17 @@ impl App {
                 return iced::Task::none();
             },
         };
+        let unsaved = unsaved_tab_count(&self.tabs);
+        if unsaved > 0 {
+            self.notification = Some(Notification::error(format!(
+                "Save or close {unsaved} modified tab(s) before opening another folder"
+            )));
+            return iced::Task::none();
+        }
+        crate::config::recent_remotes::push_folder(&mut self.recent_remotes, &target, &root);
+        if let Err(e) = crate::config::recent_remotes::save(&self.recent_remotes) {
+            eprintln!("Failed to save recent remote folders: {e}");
+        }
 
         self.close_workspace();
         let fs: crate::vfs::SharedFs = Arc::new(crate::vfs::RemoteFs::new(session));

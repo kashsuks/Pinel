@@ -821,6 +821,21 @@ impl App {
     #[cfg(not(feature = "unstable-comet"))]
     pub fn dev_log(&mut self, _message: String) {}
 
+    pub fn title(&self) -> String {
+        let Some(remote) = &self.remote else {
+            return String::from("Pinel");
+        };
+        let name = self
+            .active_tab
+            .and_then(|index| self.tabs.get(index))
+            .map(|tab| tab.name.clone())
+            .or_else(|| {
+                let tree = self.file_tree.as_ref()?;
+                Some(tree.root.file_name()?.to_string_lossy().into_owned())
+            });
+        crate::features::remote::describe(&remote.target, name.as_deref())
+    }
+
     /// The iced theme for the active Pinel palette, which also sets the
     /// window's light or dark title bar.
     pub fn iced_theme(&self) -> iced::Theme {

@@ -73,7 +73,7 @@ fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result
         app::App::update,
         app::App::view,
     )
-    .title("Pinel")
+    .title(app::App::title)
     .scale_factor(app::App::ui_scale)
     .theme(app::App::iced_theme)
     .subscription(|app| app.subscription())

@@ -25,6 +25,7 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Developer: Inspect token under cursor",
     "Connect to Remote Host...",
     "Disconnect from Remote Host",
+    "Open Folder on Remote Host...",
 ];
 
 #[derive(Clone, Debug)]
@@ -136,6 +137,10 @@ impl CommandPalette {
             description: "Open a folder on another machine over SSH".to_string(),
         });
         if include_disconnect {
+            commands.push(Command {
+                name: "Open Folder on Remote Host...".to_string(),
+                description: "Open another folder on the connected host".to_string(),
+            });
             commands.push(Command {
                 name: "Disconnect from Remote Host".to_string(),
                 description: "Close the remote folder and return to this machine".to_string(),

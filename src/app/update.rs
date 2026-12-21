@@ -764,13 +764,21 @@ impl App {
         }
         match message {
             Message::RemoteConnectStart => self.open_remote_host_picker(),
-            Message::RemotePickerInputChanged(input) => {
-                self.remote_picker.set_input(input, &self.recent_remotes);
+            Message::RemotePickerInputChanged(input) => self.remote_picker_input_changed(input),
+            Message::RemoteConnect(target, folder) => self.connect_remote(target, folder),
+            Message::RemotePickerChoose(index) => self.choose_remote_picker_row(index),
+            Message::RemoteConnected(target, result) => self.remote_connected(target, result),
+            Message::RemoteHomeResolved(target, result) => {
+                self.remote_home_resolved(target, result)
+            },
+            Message::RemoteOpenFolderPicker => self.open_remote_folder_picker(),
+            Message::RemoteFolderListing(dir, result) => {
+                // a failed listing just means no completions for that folder
+                if let Ok(entries) = result {
+                    self.remote_picker.apply_listing(dir, entries);
+                }
                 iced::Task::none()
             },
-            Message::RemotePickerChoose(index) => self.choose_remote_picker_row(index),
-            Message::RemoteConnect(target) => self.connect_remote(target),
-            Message::RemoteConnected(target, result) => self.remote_connected(target, result),
             Message::RemoteFolderOpened(target, result) => {
                 self.remote_folder_opened(target, result)
             },

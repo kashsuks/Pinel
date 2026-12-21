@@ -277,21 +277,24 @@ impl App {
         use iced::widget::{center, opaque, stack, Space};
 
         let picker = &self.remote_picker;
-        let input = ui_text_input(
-            "user@host, host:port, or an ~/.ssh/config alias",
-            &picker.input,
-        )
-        .id(picker.input_id.clone())
-        .on_input(Message::RemotePickerInputChanged)
-        .size(text_lg())
-        .padding(iced::Padding {
-            top: space_4(),
-            right: 18.0,
-            bottom: space_4(),
-            left: 18.0,
-        })
-        .style(search_input_style)
-        .width(Length::Fill);
+        let placeholder = match picker.step {
+            crate::features::remote::PickerStep::Host => {
+                "user@host, host:port, or an ~/.ssh/config alias"
+            },
+            crate::features::remote::PickerStep::Folder => "Folder on the remote host, e.g. ~/src",
+        };
+        let input = ui_text_input(placeholder, &picker.input)
+            .id(picker.input_id.clone())
+            .on_input(Message::RemotePickerInputChanged)
+            .size(text_lg())
+            .padding(iced::Padding {
+                top: space_4(),
+                right: 18.0,
+                bottom: space_4(),
+                left: 18.0,
+            })
+            .style(search_input_style)
+            .width(Length::Fill);
 
         let items: Vec<Element<'_, Message>> = picker
             .suggestions

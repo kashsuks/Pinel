@@ -130,6 +130,9 @@ impl App {
             "Disconnect from Remote Host" => {
                 return self.disconnect_remote();
             },
+            "Open Folder on Remote Host..." => {
+                return self.open_remote_folder_picker();
+            },
             // Anything else may be a command registered by init.lua.
             other => {
                 let task = self.run_user_command(other);

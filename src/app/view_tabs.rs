@@ -339,6 +339,8 @@ impl App {
 
         let mut details = if matches!(tab.kind, TabKind::Commit { .. }) {
             tab.name.clone()
+        } else if let Some(remote) = &self.remote {
+            format!("{}:{}", remote.target, tab.path.display())
         } else {
             tab.path.display().to_string()
         };

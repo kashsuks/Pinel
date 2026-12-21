@@ -6,13 +6,14 @@
 //! file rather than in the lua preferences
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::theme_manager::get_config_dir;
 
 pub const MAX_RECENT_HOSTS: usize = 10;
+pub const MAX_RECENT_FOLDERS_PER_HOST: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecentRemote {
@@ -54,6 +55,25 @@ pub fn push_host(remotes: &mut Vec<RecentRemote>, target: &str) {
     remotes.truncate(MAX_RECENT_HOSTS);
 }
 
+/// records `folder` as the latest folder opened on `target`, moving
+/// the host to the front too
+pub fn push_folder(remotes: &mut Vec<RecentRemote>, target: &str, folder: &Path) {
+    push_host(remotes, target);
+    if let Some(remote) = remotes.first_mut() {
+        remote.folders.retain(|f| f != folder);
+        remote.folders.insert(0, folder.to_path_buf());
+        remote.folders.truncate(MAX_RECENT_FOLDERS_PER_HOST);
+    }
+}
+
+pub fn folders_for<'a>(remotes: &'a [RecentRemote], target: &str) -> &'a [PathBuf] {
+    remotes
+        .iter()
+        .find(|r| r.target == target)
+        .map(|r| r.folders.as_slice())
+        .unwrap_or(&[])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,5 +101,27 @@ mod tests {
         }
         assert_eq!(remotes.len(), MAX_RECENT_HOSTS);
         assert_eq!(remotes[0].target, format!("host{MAX_RECENT_HOSTS}"));
+    }
+
+    #[test]
+    fn test_push_folder_dedupes_and_caps_folders() {
+        let mut remotes = Vec::new();
+        for i in 0..=MAX_RECENT_FOLDERS_PER_HOST {
+            push_folder(&mut remotes, "h", Path::new(&format!("/f{i}")));
+        }
+        push_folder(&mut remotes, "h", Path::new("/f5"));
+
+        let folders = folders_for(&remotes, "h");
+        assert_eq!(folders.len(), MAX_RECENT_FOLDERS_PER_HOST);
+        assert_eq!(folders[0], PathBuf::from("/f5"));
+        assert_eq!(
+            folders.iter().filter(|f| f.as_path() == Path::new("/f5")).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_folders_for_unknown_host_is_empty() {
+        assert!(folders_for(&[], "nobody").is_empty());
     }
 }
