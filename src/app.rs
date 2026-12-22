@@ -1941,12 +1941,29 @@ impl App {
                     scripting::NotifyLevel::Error => Notification::error(message),
                 });
             },
-            EditorCommand::OpenPath(path) => {
-                // Relative paths are relative to the open folder.
-                let path = match (&self.file_tree, path.is_relative()) {
-                    (Some(tree), true) => tree.root.join(path),
+            EditorCommand::OpenPath {
+                path,
+                workspace_only,
+            } => {
+                let root = self.file_tree.as_ref().map(|tree| tree.root.clone());
+                let mut path = match (&root, path.is_relative()) {
+                    (Some(root), true) => root.join(path),
                     _ => path,
                 };
+                if workspace_only {
+                    let root =
+                        root.ok_or("open: no folder is open; other files need the fs permission")?;
+
+                    path = match (root.canonicalize(), path.canonicalize()) {
+                        (Ok(root), Ok(real)) if real.starts_with(&root) => real,
+                        _ => {
+                            return Err(format!(
+                                "open: {} is outside the open folder (needs the fs permission)",
+                                path.display()
+                            ))
+                        },
+                    };
+                }
                 self.pending_script_actions.push(ScriptAction::Send(Message::FileClicked(path)));
             },
             EditorCommand::SetOption { name, value } => {

@@ -265,8 +265,12 @@ pub enum EditorCommand {
         line: usize,
         column: usize,
     },
-    /// Open a file in a tab.
-    OpenPath(PathBuf),
+    /// open a file in a tab. with `workspace_only`, the app refuses paths
+    /// outside the open folder (plugins without [`Permission::Fs`]).
+    OpenPath {
+        path: PathBuf,
+        workspace_only: bool,
+    },
     /// `pinel.ui.notify`: show a toast.
     Notify {
         message: String,
@@ -494,7 +498,7 @@ impl std::fmt::Debug for ScriptRuntime {
 impl ScriptRuntime {
     /// A fresh runtime with the `pinel` API installed.
     pub fn new() -> Result<Self, String> {
-        Self::with_lua(Lua::new())
+        Self::with_lua(Lua::new(), true)
     }
 
     /// A runtime for a third-party plugin: the `pinel` API on a
@@ -503,22 +507,22 @@ impl ScriptRuntime {
     /// grant.
     pub fn sandboxed(permissions: &[Permission]) -> Result<Self, String> {
         let lua = restricted_lua().map_err(|e| lua_error_message(&e))?;
-        let runtime = Self::with_lua(lua)?;
+        let runtime = Self::with_lua(lua, permissions.contains(&Permission::Fs))?;
         install_permissions(&runtime.lua, permissions).map_err(|e| lua_error_message(&e))?;
         Ok(runtime)
     }
 
-    fn with_lua(lua: Lua) -> Result<Self, String> {
+    fn with_lua(lua: Lua, any_file: bool) -> Result<Self, String> {
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
         let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
         let handlers: SharedHandlers = Arc::new(Mutex::new(Vec::new()));
         let buffer: SharedBuffer = Arc::new(Mutex::new(None));
-        install_api(&lua, &queue, &options, &keymap, &commands)
+        install_api(&lua, &queue, &options, &keymap, &commands, any_file)
             .map_err(|e| lua_error_message(&e))?;
         install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
-        install_buffer(&lua, &queue, &buffer).map_err(|e| lua_error_message(&e))?;
+        install_buffer(&lua, &queue, &buffer, any_file).map_err(|e| lua_error_message(&e))?;
         let status: SharedStatus = Arc::new(Mutex::new(StatusState::default()));
         install_ui_extras(&lua, &queue, &status, &commands).map_err(|e| lua_error_message(&e))?;
         Ok(Self {
@@ -913,6 +917,8 @@ fn install_keymap(
     pinel.set("keymap", table)
 }
 
+const SAVE_COMMANDS: &[&str] = &["Save File", "Save As"];
+
 /// Installs `pinel.commands.register(name, function, description?)` and
 /// `pinel.commands.run(name)`.
 fn install_commands(
@@ -920,6 +926,7 @@ fn install_commands(
     pinel: &mlua::Table,
     queue: &CommandQueue,
     commands: &SharedCommands,
+    any_file: bool,
 ) -> LuaResult<()> {
     let table = lua.create_table()?;
 
@@ -960,6 +967,12 @@ fn install_commands(
         "run",
         lua.create_function(move |lua, name: String| {
             check_command_name(lua, &name, &known)?;
+            if !any_file && SAVE_COMMANDS.contains(&name.as_str()) {
+                return Err(located_error(
+                    lua,
+                    format!("commands.run: \"{name}\" needs the fs permission"),
+                ));
+            }
             queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1012,7 +1025,12 @@ fn position(lua: &Lua, what: &str, value: i64) -> LuaResult<usize> {
 /// `pinel.editor` (cursor and opening files). Edits are queued and go
 /// through the editor like typing, so undo works; they apply after the Lua
 /// function returns.
-fn install_buffer(lua: &Lua, queue: &CommandQueue, buffer: &SharedBuffer) -> LuaResult<()> {
+fn install_buffer(
+    lua: &Lua,
+    queue: &CommandQueue,
+    buffer: &SharedBuffer,
+    any_file: bool,
+) -> LuaResult<()> {
     let pinel: mlua::Table = lua.globals().get("pinel")?;
     let buf = lua.create_table()?;
     let editor = lua.create_table()?;
@@ -1104,7 +1122,10 @@ fn install_buffer(lua: &Lua, queue: &CommandQueue, buffer: &SharedBuffer) -> Lua
             open_queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .push(EditorCommand::OpenPath(PathBuf::from(path)));
+                .push(EditorCommand::OpenPath {
+                    path: PathBuf::from(path),
+                    workspace_only: !any_file,
+                });
             Ok(())
         })?,
     )?;
@@ -1266,11 +1287,12 @@ fn install_api(
     options: &OptionSnapshot,
     keymap: &SharedKeymap,
     commands: &SharedCommands,
+    any_file: bool,
 ) -> LuaResult<()> {
     let pinel = lua.create_table()?;
     install_opt(lua, &pinel, queue, options)?;
     install_keymap(lua, &pinel, keymap, commands)?;
-    install_commands(lua, &pinel, queue, commands)?;
+    install_commands(lua, &pinel, queue, commands, any_file)?;
     let theme = lua.create_table()?;
     let ui = lua.create_table()?;
 
@@ -1645,6 +1667,49 @@ mod tests {
     }
 
     #[test]
+    fn test_sandboxed_commands_run_save_needs_fs() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        for name in SAVE_COMMANDS {
+            let err = runtime
+                .run(&format!("pinel.commands.run({name:?})"), "plugin.lua")
+                .err()
+                .unwrap_or_default();
+            assert!(err.contains("needs the fs permission"), "{err}");
+        }
+        assert!(runtime.take_commands().is_empty());
+
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs])?;
+        runtime.run(r#"pinel.commands.run("Save File")"#, "plugin.lua")?;
+        assert!(matches!(runtime.take_commands().as_slice(),
+            [EditorCommand::RunCommand(name)] if name == "Save File"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_open_is_workspace_only() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        runtime.run(r#"pinel.editor.open("/etc/hosts")"#, "plugin.lua")?;
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::OpenPath {
+                workspace_only: true,
+                ..
+            }]
+        ));
+
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs])?;
+        runtime.run(r#"pinel.editor.open("/etc/hosts")"#, "plugin.lua")?;
+        assert!(matches!(
+            runtime.take_commands().as_slice(),
+            [EditorCommand::OpenPath {
+                workspace_only: false,
+                ..
+            }]
+        ));
+        Ok(())
+    }
+
+    #[test]
     #[cfg(unix)]
     fn test_sandboxed_shell_permission() -> Result<(), String> {
         let runtime = ScriptRuntime::sandboxed(&[Permission::Shell])?;
@@ -1809,7 +1874,7 @@ mod tests {
             EditorCommand::GotoPosition { line: 3, column: 2 }
         ));
         assert!(
-            matches!(&commands[4], EditorCommand::OpenPath(p) if p == std::path::Path::new("notes.md"))
+            matches!(&commands[4], EditorCommand::OpenPath { path, workspace_only: false } if path == std::path::Path::new("notes.md"))
         );
         Ok(())
     }
