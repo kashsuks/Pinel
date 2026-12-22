@@ -23,6 +23,10 @@ pub const RUNNABLE_COMMANDS: &[&str] = &[
     "Manage Plugins",
     "Generate Config Types",
     "Developer: Inspect token under cursor",
+    "Connect to Remote Host...",
+    "Disconnect from Remote Host",
+    "Open Folder on Remote Host...",
+    "Reconnect to Remote Host",
 ];
 
 #[derive(Clone, Debug)]
@@ -43,7 +47,7 @@ pub struct CommandPalette {
 
 impl Default for CommandPalette {
     fn default() -> Self {
-        let commands = Self::commands_for(false);
+        let commands = Self::commands_for(false, false);
         let filtered = commands.clone();
 
         Self {
@@ -57,7 +61,7 @@ impl Default for CommandPalette {
 }
 
 impl CommandPalette {
-    fn commands_for(include_markdown_render: bool) -> Vec<Command> {
+    fn commands_for(include_markdown_render: bool, include_disconnect: bool) -> Vec<Command> {
         let mut commands = vec![
             Command {
                 name: "Theme".to_string(),
@@ -129,6 +133,25 @@ impl CommandPalette {
             },
         ];
 
+        commands.push(Command {
+            name: "Connect to Remote Host...".to_string(),
+            description: "Open a folder on another machine over SSH".to_string(),
+        });
+        if include_disconnect {
+            commands.push(Command {
+                name: "Open Folder on Remote Host...".to_string(),
+                description: "Open another folder on the connected host".to_string(),
+            });
+            commands.push(Command {
+                name: "Reconnect to Remote Host".to_string(),
+                description: "Connect to the remote host again after the link dropped".to_string(),
+            });
+            commands.push(Command {
+                name: "Disconnect from Remote Host".to_string(),
+                description: "Close the remote folder and return to this machine".to_string(),
+            });
+        }
+
         if include_markdown_render {
             commands.push(Command {
                 name: "Render Markdown".to_string(),
@@ -145,17 +168,21 @@ impl CommandPalette {
     }
 
     /// Built-in commands followed by the user's.
-    fn all_commands(&self, include_markdown_render: bool) -> Vec<Command> {
-        let mut commands = Self::commands_for(include_markdown_render);
+    fn all_commands(
+        &self,
+        include_markdown_render: bool,
+        include_disconnect: bool,
+    ) -> Vec<Command> {
+        let mut commands = Self::commands_for(include_markdown_render, include_disconnect);
         commands.extend(self.user_commands.iter().cloned());
         commands
     }
 
-    pub fn toggle(&mut self, include_markdown_render: bool) {
+    pub fn toggle(&mut self, include_markdown_render: bool, include_disconnect: bool) {
         self.open = !self.open; // literally toggles it, ! changes on to off and vice versa
         if self.open {
             self.input.clear();
-            self.commands = self.all_commands(include_markdown_render);
+            self.commands = self.all_commands(include_markdown_render, include_disconnect);
             self.filtered_commands = self.commands.clone();
         }
     }
@@ -166,8 +193,8 @@ impl CommandPalette {
         self.filtered_commands.clear();
     }
 
-    pub fn filter_commands(&mut self, include_markdown_render: bool) {
-        self.commands = self.all_commands(include_markdown_render);
+    pub fn filter_commands(&mut self, include_markdown_render: bool, include_disconnect: bool) {
+        self.commands = self.all_commands(include_markdown_render, include_disconnect);
         let input_lower = self.input.to_lowercase();
 
         if input_lower.is_empty() {
@@ -194,20 +221,33 @@ mod tests {
             name: "My: Format JSON".to_string(),
             description: "Pretty-print the file".to_string(),
         }]);
-        palette.toggle(false);
+        palette.toggle(false, false);
         assert_eq!(
             palette.filtered_commands.last().map(|c| c.name.as_str()),
             Some("My: Format JSON")
         );
         palette.input = "format json".to_string();
-        palette.filter_commands(false);
+        palette.filter_commands(false, false);
         assert_eq!(palette.filtered_commands.len(), 1);
+    }
+
+    #[test]
+    fn test_disconnect_is_only_listed_when_attached() {
+        let names = |connected| -> Vec<String> {
+            CommandPalette::commands_for(false, connected)
+                .into_iter()
+                .map(|c| c.name)
+                .collect()
+        };
+        assert!(names(false).contains(&"Connect to Remote Host...".to_string()));
+        assert!(!names(false).contains(&"Disconnect from Remote Host".to_string()));
+        assert!(names(true).contains(&"Disconnect from Remote Host".to_string()));
     }
 
     #[test]
     fn test_runnable_commands_cover_palette_entries() {
         // "Quit" is listed in the palette but not handled yet.
-        for command in CommandPalette::commands_for(true) {
+        for command in CommandPalette::commands_for(true, true) {
             if command.name == "Quit" {
                 continue;
             }

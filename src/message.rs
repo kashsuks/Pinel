@@ -30,11 +30,32 @@ pub enum Message {
     SessionRestoreFinished(Option<PathBuf>),
     SensitiveFileOpenConfirm(bool),
     FolderToggled(PathBuf),
+    /// A file tree folder was listed: (workspace root, folder, its entries
+    /// or why they could not be read).
+    FileTreeLoaded(PathBuf, PathBuf, Result<Vec<crate::vfs::DirEntry>, String>),
 
     FileTreeRefresh,
+
+    RemoteConnectStart,
+    RemotePickerInputChanged(String),
+    RemotePickerChoose(usize),
+    RemoteConnect(String, Option<PathBuf>),
+    RemoteHomeResolved(String, Result<PathBuf, String>),
+    RemoteOpenFolderPicker,
+    RemoteFolderListing(PathBuf, Result<Vec<crate::vfs::DirEntry>, String>),
+    RemoteConnected(String, Result<crate::ssh::session::SshSession, String>),
+    RemoteFolderOpened(String, Result<PathBuf, String>),
+    RemoteDisconnect,
+    RemoteMenuToggle,
+    RemoteHealthTick,
+    RemoteHealthChecked(String, Result<(), String>),
+    RemoteReconnect,
+    RemoteReconnected(String, Result<crate::ssh::session::SshSession, String>),
     CursorPositionTracked(f32, f32),
     FileTreeContextMenuOpen(PathBuf, bool),
     FileTreeContextMenuClose,
+    FileTreeEntryCreated(bool, Result<PathBuf, String>),
+    FileTreeRenamed(PathBuf, Result<PathBuf, String>),
     FileTreeNewFile,
     FileTreeNewFolder,
     /// Create a folder (`true`) or file (`false`) in the project root, from

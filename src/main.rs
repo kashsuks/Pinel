@@ -21,8 +21,8 @@ mod scripting;
 mod ssh;
 mod subscriptions;
 mod theme;
-mod tui;
 mod ui;
+mod vfs;
 mod wakatime;
 
 const FIRA_CODE_BOLD: &[u8] = include_bytes!("assets/fonts/FiraCode-Bold.ttf");
@@ -31,21 +31,30 @@ const FIRA_CODE_MEDIUM: &[u8] = include_bytes!("assets/fonts/FiraCode-Medium.ttf
 const SF_PRO: &[u8] = include_bytes!("assets/fonts/SF-Pro.ttf");
 
 fn main() -> iced::Result {
+    // ssh starts this same executable to show password prompts
+    if let Some(code) = ssh::askpass::run_if_requested() {
+        std::process::exit(code);
+    }
+
     let cli = cli::Cli::parse();
 
     match cli.command {
         Some(cli::Commands::Connect { target, path }) => {
-            if let Err(error) = tui::remote_browser::run(target, path) {
-                eprintln!("connect failed: {error:#}");
-                std::process::exit(1);
-            }
-            Ok(())
+            let remote = app::StartupRemote {
+                target,
+                folder: path.map(PathBuf::from),
+            };
+            run_gui(None, false, Some(remote))
         },
-        None => run_gui(cli.path, !cli.no_session),
+        None => run_gui(cli.path, !cli.no_session, None),
     }
 }
 
-fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result {
+fn run_gui(
+    startup_path: Option<PathBuf>,
+    persist_session: bool,
+    startup_remote: Option<app::StartupRemote>,
+) -> iced::Result {
     // `pinel .` passes a relative path, and language servers only attach to
     // absolute ones. If the working directory is unreadable, keep it as given.
     let startup_path = startup_path.map(|path| match std::env::current_dir() {
@@ -63,11 +72,17 @@ fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result
     let window_height = prefs.window_height.max(480.0);
 
     iced::application(
-        move || app::App::new_with_path(startup_path.clone(), persist_session),
+        move || {
+            app::App::new_with_path(
+                startup_path.clone(),
+                persist_session,
+                startup_remote.clone(),
+            )
+        },
         app::App::update,
         app::App::view,
     )
-    .title("Pinel")
+    .title(app::App::title)
     .scale_factor(app::App::ui_scale)
     .theme(app::App::iced_theme)
     .subscription(|app| app.subscription())

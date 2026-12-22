@@ -43,7 +43,7 @@ Run `pinel .` to open the current folder.
 - Built-in terminal
 - AI chat with your own API key, or your Claude or ChatGPT account ([setup](DOCS/AI_CHAT_ACCOUNTS.md))
 - Themes and Lua config in `~/.config/pinel/`
-- Remote editing over SSH (`pinel connect user@host`)
+- Remote folders over SSH, from the command palette or `pinel connect user@host` ([guide](DOCS/REMOTE_SSH.md))
 
 ## Customization
 

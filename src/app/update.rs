@@ -11,6 +11,10 @@ use crate::features::markdown_link::PreviewLink;
 impl App {
     /// The directory used to refresh status for the workspace or the active standalone file.
     pub(super) fn git_status_directory(&self) -> Option<&Path> {
+        // git should run locally
+        if self.is_remote() {
+            return None;
+        }
         self.file_tree.as_ref().map(|tree| tree.root.as_path()).or_else(|| {
             let tab = self.active_tab.and_then(|index| self.tabs.get(index))?;
             tab.path.is_absolute().then_some(tab.path.as_path())?.parent()
@@ -29,13 +33,19 @@ impl App {
     /// Walks `root` for the search and fuzzy finder file lists off the UI
     /// thread, tagging the result with a fresh generation so stale walks are
     /// dropped.
-    fn index_workspace_task(&mut self, root: PathBuf) -> iced::Task<Message> {
+    pub(super) fn index_workspace_task(&mut self, root: PathBuf) -> iced::Task<Message> {
         self.workspace_index_generation = self.workspace_index_generation.wrapping_add(1);
         let generation = self.workspace_index_generation;
+        let fs = self.workspace_fs();
         iced::Task::perform(
             async move {
                 let walk_root = root.clone();
                 let result = tokio::task::spawn_blocking(move || {
+                    if fs.is_remote() {
+                        // one remote find feeds both lists
+                        let files = fs.walk_files(&walk_root).unwrap_or_default();
+                        return index_from_walk(&walk_root, files);
+                    }
                     (
                         crate::features::search::collect_all_files(&walk_root),
                         crate::features::fuzzy_finder::scan_folder(&walk_root),
@@ -49,6 +59,39 @@ impl App {
         )
     }
 
+    /// Lists each of `dirs` in the open file tree off the UI thread. Each
+    /// listing comes back as its own [`Message::FileTreeLoaded`].
+    pub(super) fn load_tree_dirs_task(&self, dirs: Vec<PathBuf>) -> iced::Task<Message> {
+        let Some(tree) = self.file_tree.as_ref() else {
+            return iced::Task::none();
+        };
+        let tasks = dirs.into_iter().map(|dir| {
+            let fs = tree.fs();
+            let root = tree.root.clone();
+            iced::Task::perform(
+                async move {
+                    let list_dir = dir.clone();
+                    let listing = tokio::task::spawn_blocking(move || fs.read_dir(&list_dir))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|result| result.map_err(|e| e.to_string()));
+                    (root, dir, listing)
+                },
+                |(root, dir, listing)| Message::FileTreeLoaded(root, dir, listing),
+            )
+        });
+        iced::Task::batch(tasks)
+    }
+
+    /// Re-lists the open file tree's root and expanded folders.
+    pub(super) fn refresh_file_tree(&mut self) -> iced::Task<Message> {
+        let dirs = match self.file_tree.as_mut() {
+            Some(tree) => tree.refresh(),
+            None => return iced::Task::none(),
+        };
+        self.load_tree_dirs_task(dirs)
+    }
+
     /// Reads the open folder's git branch for the status bar off the UI
     /// thread.
     ///
@@ -56,7 +99,11 @@ impl App {
     /// running. The result carries a fresh generation and the folder it read,
     /// so it can be dropped if the folder changes before it lands.
     fn git_branch_task(&mut self) -> iced::Task<Message> {
-        let Some(root) = self.file_tree.as_ref().map(|tree| tree.root.clone()) else {
+        let Some(root) = self
+            .git_status_directory()
+            .and(self.file_tree.as_ref())
+            .map(|tree| tree.root.clone())
+        else {
             return iced::Task::none();
         };
         if !self.git_branch_guard.try_start() {
@@ -308,19 +355,48 @@ impl App {
         }
     }
 
+    pub(super) fn workspace_fs(&self) -> crate::vfs::SharedFs {
+        self.file_tree.as_ref().map(FileTree::fs).unwrap_or_else(crate::vfs::local)
+    }
+
     pub(super) fn open_path_task(path: PathBuf) -> iced::Task<Message> {
+        Self::open_path_task_on(crate::vfs::local(), path)
+    }
+
+    pub(super) fn open_workspace_path_task(&mut self, path: PathBuf) -> iced::Task<Message> {
+        let fs = self.workspace_fs();
+        if fs.is_remote() && Self::is_media_path(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            self.notification = Some(Notification::error(format!(
+                "Can't preview {name}: media files on a remote host aren't supported yet"
+            )));
+            return iced::Task::none();
+        }
+        Self::open_path_task_on(fs, path)
+    }
+
+    fn open_path_task_on(fs: crate::vfs::SharedFs, path: PathBuf) -> iced::Task<Message> {
         iced::Task::perform(
             async move {
                 // media tabs never use the so skip reading them
                 let content = if Self::is_media_path(&path) {
                     Ok(String::new())
                 } else {
-                    crate::fs_util::read_text_file(&path)
+                    let read_path = path.clone();
+                    crate::vfs::blocking(fs, move |fs| fs.read_to_string(&read_path)).await
                 };
                 (path, content)
             },
             |(path, content)| Message::FileOpened(path, content),
         )
+    }
+
+    async fn write_on(
+        fs: crate::vfs::SharedFs,
+        path: PathBuf,
+        content: String,
+    ) -> Result<(), String> {
+        crate::vfs::blocking(fs, move |fs| fs.write_atomic(&path, content.as_bytes())).await
     }
 
     fn queue_autosave_for_active_tab(&mut self) {
@@ -338,6 +414,7 @@ impl App {
     }
 
     fn autosave_task_for_tab(&mut self, idx: usize) -> iced::Task<Message> {
+        let fs = self.workspace_fs();
         let Some(tab) = self.tabs.get_mut(idx) else {
             return iced::Task::none();
         };
@@ -366,8 +443,7 @@ impl App {
 
         iced::Task::perform(
             async move {
-                let result = crate::fs_util::write_atomic(&write_path, write_content)
-                    .map_err(|e| e.to_string());
+                let result = Self::write_on(fs, write_path, write_content).await;
                 (path, saved_content, result)
             },
             |(path, saved_content, result)| Message::AutosaveFinished(path, saved_content, result),
@@ -376,7 +452,7 @@ impl App {
 
     /// Blurs the active editor so keys the palette's input doesn't consume
     /// (arrows, Enter, Home/End...) don't also move the editor cursor.
-    fn blur_editor_for_palette(&mut self) {
+    pub(super) fn blur_editor_for_palette(&mut self) {
         if let Some(TabKind::Editor {
             ref mut code_editor,
             ..
@@ -433,7 +509,8 @@ impl App {
 
     pub(super) fn toggle_terminal_panel(&mut self) -> iced::Task<Message> {
         if self.terminal_pane.is_none() {
-            if let Some(ref tree) = self.file_tree {
+            // the terminal is local so a remote folder isnt its directory
+            if let Some(tree) = self.file_tree.as_ref().filter(|_| self.remote.is_none()) {
                 self.terminal.set_directory(tree.root.clone());
             }
             self.terminal.toggle();
@@ -459,7 +536,7 @@ impl App {
 
     /// Closes the tab at `idx`, releasing its resources and keeping
     /// `active_tab` pointing at a valid tab. Out-of-range indices are a no-op.
-    fn close_tab(&mut self, idx: usize, remember: bool) {
+    pub(super) fn close_tab(&mut self, idx: usize, remember: bool) {
         if idx >= self.tabs.len() {
             return;
         }
@@ -504,6 +581,39 @@ impl App {
         self.vim_refresh_cursor_style();
     }
 
+    fn delete_remote_entry_task(
+        fs: crate::vfs::SharedFs,
+        path: PathBuf,
+        is_dir: bool,
+    ) -> iced::Task<Message> {
+        iced::Task::perform(
+            async move {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let answer = rfd::AsyncMessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title("Delete on remote host")
+                    .set_description(format!(
+                        "Delete \"{name}\" permanently? Remote files can't be moved to the trash, so this cannot be undone."
+                    ))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show()
+                    .await;
+                if answer != rfd::MessageDialogResult::Yes {
+                    return (path, false);
+                }
+                let remove_path = path.clone();
+                let removed = crate::vfs::blocking(fs, move |fs| fs.remove(&remove_path, is_dir))
+                    .await
+                    .is_ok();
+                (path, removed)
+            },
+            |(path, removed)| Message::FileTreeDeleted(path, removed),
+        )
+    }
+
     fn create_file_tree_entry(&mut self, is_folder: bool) -> iced::Task<Message> {
         let Some(target) = self.context_menu.take() else {
             return iced::Task::none();
@@ -515,35 +625,12 @@ impl App {
             target.path.parent().map(Path::to_path_buf).unwrap_or(target.path.clone())
         };
 
-        let base_name = if is_folder {
-            "New Folder"
-        } else {
-            "Untitled"
-        };
-        let mut candidate = parent_dir.join(base_name);
-        let mut suffix = 2;
-        while candidate.exists() {
-            candidate = parent_dir.join(format!("{base_name} {suffix}"));
-            suffix += 1;
-        }
-
-        let created = if is_folder {
-            std::fs::create_dir(&candidate)
-        } else {
-            std::fs::write(&candidate, "")
-        };
-
-        if created.is_ok() {
-            if let Some(ref mut tree) = self.file_tree {
-                tree.refresh();
-            }
-            self.rename_target = Some((candidate.clone(), is_folder));
-            self.rename_input =
-                candidate.file_name().and_then(|n| n.to_str()).unwrap_or(base_name).to_string();
-            return iced::widget::operation::focus(self.rename_input_id.clone());
-        }
-
-        iced::Task::none()
+        iced::Task::perform(
+            crate::vfs::blocking(self.workspace_fs(), move |fs| {
+                crate::features::file_tree::create_untitled_entry(fs, &parent_dir, is_folder)
+            }),
+            move |result| Message::FileTreeEntryCreated(is_folder, result),
+        )
     }
 
     /// Applies a single application message and returns follow-up async work.
@@ -667,7 +754,52 @@ impl App {
     }
 
     pub(super) fn update_message(&mut self, message: Message) -> iced::Task<Message> {
+        if self.is_remote() {
+            if let Some(action) = super::remote::local_only_action(&message) {
+                self.notification = Some(Notification::error(format!(
+                    "{action} isn't available while attached to a remote host"
+                )));
+                return iced::Task::none();
+            }
+        }
+        if matches!(
+            message,
+            Message::RemoteOpenFolderPicker | Message::RemoteDisconnect | Message::RemoteReconnect
+        ) {
+            self.remote_menu_open = false;
+        }
         match message {
+            Message::RemoteHealthTick => self.remote_health_check_task(),
+            Message::RemoteHealthChecked(target, result) => {
+                self.remote_health_checked(target, result);
+                iced::Task::none()
+            },
+            Message::RemoteReconnect => self.reconnect_remote(),
+            Message::RemoteReconnected(target, result) => self.remote_reconnected(target, result),
+            Message::RemoteMenuToggle => {
+                self.remote_menu_open = !self.remote_menu_open && self.is_remote();
+                iced::Task::none()
+            },
+            Message::RemoteConnectStart => self.open_remote_host_picker(),
+            Message::RemotePickerInputChanged(input) => self.remote_picker_input_changed(input),
+            Message::RemoteConnect(target, folder) => self.connect_remote(target, folder),
+            Message::RemotePickerChoose(index) => self.choose_remote_picker_row(index),
+            Message::RemoteConnected(target, result) => self.remote_connected(target, result),
+            Message::RemoteHomeResolved(target, result) => {
+                self.remote_home_resolved(target, result)
+            },
+            Message::RemoteOpenFolderPicker => self.open_remote_folder_picker(),
+            Message::RemoteFolderListing(dir, result) => {
+                // a failed listing just means no completions for that folder
+                if let Ok(entries) = result {
+                    self.remote_picker.apply_listing(dir, entries);
+                }
+                iced::Task::none()
+            },
+            Message::RemoteFolderOpened(target, result) => {
+                self.remote_folder_opened(target, result)
+            },
+            Message::RemoteDisconnect => self.disconnect_remote(),
             Message::ModifierStateChanged(modifiers) => {
                 self.modifier_state = modifiers;
                 iced::Task::none()
@@ -1054,8 +1186,22 @@ impl App {
                 iced::Task::none()
             },
             Message::FolderToggled(path) => {
-                if let Some(ref mut tree) = self.file_tree {
-                    tree.toggle_folder(&path);
+                let needed = self.file_tree.as_mut().and_then(|tree| tree.toggle_folder(&path));
+                match needed {
+                    Some(dir) => self.load_tree_dirs_task(vec![dir]),
+                    None => iced::Task::none(),
+                }
+            },
+            Message::FileTreeLoaded(root, dir, listing) => {
+                let Some(tree) = self.file_tree.as_mut().filter(|tree| tree.root == root) else {
+                    // a listing for a folder that has since been closed
+                    return iced::Task::none();
+                };
+                if let Err(err) = tree.apply_listing(&dir, listing) {
+                    let name = dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy();
+                    self.notification =
+                        Some(Notification::error(format!("Can't list {name}: {err}")));
+                    return self.after_remote_io_error();
                 }
                 iced::Task::none()
             },
@@ -1077,7 +1223,7 @@ impl App {
                     self.pending_sensitive_open = Some(path);
                     return iced::Task::none();
                 }
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::OpenFileOrFolder => iced::Task::perform(
                 async {
@@ -1159,7 +1305,7 @@ impl App {
                 self.pending_active_tab_path = Some(path.clone());
                 self.pending_cursor_restores.insert(path.clone(), cursor);
 
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::FileOpened(path, content) => {
                 if let Some(idx) = self.tabs.iter().position(|t| t.path == path) {
@@ -1347,7 +1493,7 @@ impl App {
                 self.vim_refresh_cursor_style();
 
                 // Attach LSP client to the editor
-                if self.lsp_enabled && opened_path.is_absolute() {
+                if self.lsp_enabled && opened_path.is_absolute() && !self.is_remote() {
                     if let Some(language) = iced_code_editor::lsp_language_for_path(&opened_path) {
                         self.dev_log(format!(
                             "LSP: Attempting to attach {} server for {}",
@@ -1448,40 +1594,41 @@ impl App {
                     };
 
                     // Create LSP client if needed (before mutable borrow)
-                    let lsp_client_data = if self.lsp_enabled && tab_path.is_absolute() {
-                        if let Some(server_key) = has_lsp {
-                            self.dev_log(format!(
-                                "LSP: Reattaching {} server for {}",
-                                server_key,
-                                tab_path.display()
-                            ));
-                            let root_hint = tab_path.parent();
-                            match self.lsp.create_client(server_key, root_hint) {
-                                Ok(client) => {
-                                    let uri = crate::features::lsp::document_uri(&tab_path);
-                                    if let Some(language) =
-                                        iced_code_editor::lsp_language_for_path(&tab_path)
-                                    {
-                                        let document = iced_code_editor::LspDocument::new(
-                                            uri,
-                                            language.language_id,
-                                        );
-                                        Some((client, document, server_key))
-                                    } else {
+                    let lsp_client_data =
+                        if self.lsp_enabled && tab_path.is_absolute() && !self.is_remote() {
+                            if let Some(server_key) = has_lsp {
+                                self.dev_log(format!(
+                                    "LSP: Reattaching {} server for {}",
+                                    server_key,
+                                    tab_path.display()
+                                ));
+                                let root_hint = tab_path.parent();
+                                match self.lsp.create_client(server_key, root_hint) {
+                                    Ok(client) => {
+                                        let uri = crate::features::lsp::document_uri(&tab_path);
+                                        if let Some(language) =
+                                            iced_code_editor::lsp_language_for_path(&tab_path)
+                                        {
+                                            let document = iced_code_editor::LspDocument::new(
+                                                uri,
+                                                language.language_id,
+                                            );
+                                            Some((client, document, server_key))
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                    Err(e) => {
+                                        self.dev_log(format!("LSP: Failed to reattach: {}", e));
                                         None
-                                    }
-                                },
-                                Err(e) => {
-                                    self.dev_log(format!("LSP: Failed to reattach: {}", e));
-                                    None
-                                },
+                                    },
+                                }
+                            } else {
+                                None
                             }
                         } else {
                             None
-                        }
-                    } else {
-                        None
-                    };
+                        };
 
                     // Now attach to the tab
                     if let Some(tab) = self.tabs.get_mut(idx) {
@@ -1511,17 +1658,10 @@ impl App {
                 iced::Task::none()
             },
             Message::FileTreeRefresh => {
-                let mut root = None;
-                if let Some(ref mut tree) = self.file_tree {
-                    tree.refresh();
-
-                    if let Some(selected) = tree.selected.clone() {
-                        if !selected.exists() {
-                            tree.selected = None;
-                        }
-                    }
-                    root = Some(tree.root.clone());
-                }
+                let root = self.file_tree.as_ref().map(|tree| tree.root.clone());
+                // A selection that disappeared is dropped when its folder's
+                // listing lands.
+                let tree_task = self.refresh_file_tree();
 
                 // Re-index off the UI thread; the old lists stay until it lands.
                 let index_task = match root {
@@ -1533,7 +1673,7 @@ impl App {
                 } else {
                     iced::Task::none()
                 };
-                iced::Task::batch([index_task, git_task])
+                iced::Task::batch([tree_task, index_task, git_task])
             },
             Message::CursorPositionTracked(x, y) => {
                 self.last_cursor_position = iced::Point::new(x, y);
@@ -1552,6 +1692,22 @@ impl App {
                     position: self.last_cursor_position,
                 });
                 iced::Task::none()
+            },
+            Message::FileTreeEntryCreated(is_folder, result) => match result {
+                Ok(path) => {
+                    let refresh = self.refresh_file_tree();
+                    self.rename_input =
+                        path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+                    self.rename_target = Some((path, is_folder));
+                    iced::Task::batch([
+                        refresh,
+                        iced::widget::operation::focus(self.rename_input_id.clone()),
+                    ])
+                },
+                Err(err) => {
+                    self.notification = Some(Notification::error(format!("Can't create: {err}")));
+                    iced::Task::none()
+                },
             },
             Message::FileTreeContextMenuClose => {
                 self.context_menu = None;
@@ -1593,41 +1749,48 @@ impl App {
                 iced::Task::none()
             },
             Message::FileTreeRenameSubmit => {
-                if let Some((old_path, _is_dir)) = self.rename_target.take() {
-                    let new_name = self.rename_input.trim().to_string();
-                    if !new_name.is_empty() {
-                        if let Some(parent) = old_path.parent() {
-                            let new_path = parent.join(&new_name);
-                            if new_path != old_path {
-                                match crate::fs_util::rename_no_clobber(&old_path, &new_path) {
-                                    Ok(()) => {
-                                        for tab in &mut self.tabs {
-                                            if tab.path == old_path {
-                                                tab.path = new_path.clone();
-                                                tab.name = new_name.clone();
-                                            }
-                                        }
-                                    },
-                                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                                        self.notification = Some(Notification::error(format!(
-                                            "A file or folder named \"{new_name}\" already exists"
-                                        )));
-                                    },
-                                    Err(err) => {
-                                        self.notification = Some(Notification::error(format!(
-                                            "Rename failed: {err}"
-                                        )));
-                                    },
-                                }
+                let Some((old_path, _is_dir)) = self.rename_target.take() else {
+                    return iced::Task::none();
+                };
+                let new_name = self.rename_input.trim().to_string();
+                self.rename_input.clear();
+                let unchanged = old_path.file_name().and_then(|n| n.to_str()) == Some(&new_name);
+                if new_name.is_empty() || unchanged {
+                    return iced::Task::none();
+                }
+                let fs = self.workspace_fs();
+                iced::Task::perform(
+                    async move {
+                        let rename_from = old_path.clone();
+                        let result = tokio::task::spawn_blocking(move || {
+                            crate::features::file_tree::rename_entry(
+                                fs.as_ref(),
+                                &rename_from,
+                                &new_name,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("Rename failed: {e}")));
+                        (old_path, result)
+                    },
+                    |(old_path, result)| Message::FileTreeRenamed(old_path, result),
+                )
+            },
+            Message::FileTreeRenamed(old_path, result) => {
+                match result {
+                    Ok(new_path) => {
+                        let new_name =
+                            new_path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                        for tab in &mut self.tabs {
+                            if tab.path == old_path {
+                                tab.path = new_path.clone();
+                                tab.name = new_name.clone();
                             }
                         }
-                    }
-                    self.rename_input.clear();
-                    if let Some(ref mut tree) = self.file_tree {
-                        tree.refresh();
-                    }
+                    },
+                    Err(message) => self.notification = Some(Notification::error(message)),
                 }
-                iced::Task::none()
+                self.refresh_file_tree()
             },
             Message::FileTreeReveal => {
                 if let Some(target) = self.context_menu.take() {
@@ -1664,6 +1827,10 @@ impl App {
                     return iced::Task::none();
                 };
                 let (path, is_dir) = (target.path, target.is_dir);
+                let fs = self.workspace_fs();
+                if fs.is_remote() {
+                    return Self::delete_remote_entry_task(fs, path, is_dir);
+                }
                 iced::Task::perform(
                     async move {
                         let trash_path = path.clone();
@@ -1696,16 +1863,10 @@ impl App {
                         }
 
                         let remove_path = path.clone();
-                        let removed = tokio::task::spawn_blocking(move || {
-                            if is_dir {
-                                std::fs::remove_dir_all(&remove_path)
-                            } else {
-                                std::fs::remove_file(&remove_path)
-                            }
-                        })
-                        .await
-                        .map(|result| result.is_ok())
-                        .unwrap_or(false);
+                        let removed =
+                            crate::vfs::blocking(fs, move |fs| fs.remove(&remove_path, is_dir))
+                                .await
+                                .is_ok();
                         (path, removed)
                     },
                     |(path, removed)| Message::FileTreeDeleted(path, removed),
@@ -1723,9 +1884,7 @@ impl App {
                     for i in doomed.into_iter().rev() {
                         self.close_tab(i, false);
                     }
-                    if let Some(ref mut tree) = self.file_tree {
-                        tree.refresh();
-                    }
+                    return self.refresh_file_tree();
                 }
                 iced::Task::none()
             },
@@ -1749,7 +1908,8 @@ impl App {
                     self.git_branch = None;
                     self.git_branch_generation = self.git_branch_generation.wrapping_add(1);
                 }
-                self.file_tree = Some(FileTree::new(path.clone()));
+                self.file_tree = Some(FileTree::new(path.clone(), crate::vfs::local()));
+                let tree_task = self.load_tree_dirs_task(vec![path.clone()]);
                 crate::config::recent_folders::push(&mut self.recent_folders, &path);
                 if let Err(e) = crate::config::recent_folders::save(&self.recent_folders) {
                     eprintln!("Failed to save recent folders: {e}");
@@ -1763,6 +1923,7 @@ impl App {
                 self.chat_sessions = crate::config::chat_store::load_sessions(Some(&path));
                 self.active_chat_session = self.chat_sessions.first().map(|s| s.id.clone());
                 iced::Task::batch([
+                    tree_task,
                     self.index_workspace_task(path),
                     self.update_message(Message::RefreshGitStatus),
                 ])
@@ -1798,13 +1959,17 @@ impl App {
                             if path == Path::new("untitled") {
                                 return iced::Task::perform(async {}, |_| Message::SaveAs);
                             }
+                            if let Some(reason) = self.remote_save_blocked() {
+                                self.notification = Some(Notification::error(reason));
+                                return iced::Task::none();
+                            }
                             let write_path = path.clone();
                             let write_content = content.clone();
+                            let fs = self.workspace_fs();
                             return iced::Task::perform(
                                 async move {
                                     let result =
-                                        crate::fs_util::write_atomic(&write_path, write_content)
-                                            .map_err(|e| e.to_string());
+                                        Self::write_on(fs, write_path, write_content).await;
                                     (path, content, result)
                                 },
                                 |(path, content, result)| Message::FileSaved(path, content, result),
@@ -1875,7 +2040,13 @@ impl App {
             },
             Message::FileSaved(path, saved_content, result) => {
                 match result {
-                    Err(e) => eprintln!("Failed to save {}: {}", path.display(), e),
+                    Err(e) => {
+                        eprintln!("Failed to save {}: {}", path.display(), e);
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        self.notification =
+                            Some(Notification::error(format!("Couldn't save {name}: {e}")));
+                        return self.after_remote_io_error();
+                    },
                     Ok(()) => {
                         mark_tab_saved(&mut self.tabs, &path, &saved_content);
                         self.queue_event(
@@ -2586,7 +2757,7 @@ impl App {
                     self.pending_sensitive_open = Some(path);
                     return iced::Task::none();
                 }
-                Self::open_path_task(path)
+                self.open_workspace_path_task(path)
             },
             Message::ToggleFileFinder => {
                 self.file_finder_visible = !self.file_finder_visible;
@@ -2673,6 +2844,10 @@ impl App {
                 iced::widget::operation::focus(self.fuzzy_finder.input_id.clone())
             },
             Message::FuzzyFinderNavigate(delta) => {
+                if self.remote_picker.open {
+                    self.remote_picker.navigate(delta);
+                    return iced::Task::none();
+                }
                 if self.command_palette.open {
                     let count = self.command_palette.filtered_commands.len();
                     if count == 0 {
@@ -2691,6 +2866,9 @@ impl App {
                 iced::Task::none()
             },
             Message::FuzzyFinderSelect => {
+                if self.remote_picker.open {
+                    return self.choose_remote_picker_row(self.remote_picker.selected);
+                }
                 if self.command_palette.open {
                     if let Some(cmd) =
                         self.command_palette.filtered_commands.get(self.command_palette_selected)
@@ -2716,6 +2894,8 @@ impl App {
                 } else if self.lsp_overlay.completion_visible || self.lsp_overlay.hover_visible {
                     self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                     self.pending_hover_request = None;
+                } else if self.remote_picker.open {
+                    self.remote_picker.close();
                 } else if self.command_palette.open {
                     self.close_command_palette();
                 } else if self.pending_sensitive_open.is_some() {
@@ -2747,14 +2927,15 @@ impl App {
                 let path = self.pending_sensitive_open.take();
                 if confirmed {
                     if let Some(path) = path {
-                        return Self::open_path_task(path);
+                        return self.open_workspace_path_task(path);
                     }
                 }
                 iced::Task::none()
             },
             Message::ToggleCommandPalette => {
                 let include_markdown_render = self.active_tab_supports_markdown_preview();
-                self.command_palette.toggle(include_markdown_render);
+                let include_disconnect = self.is_remote();
+                self.command_palette.toggle(include_markdown_render, include_disconnect);
                 self.command_palette_selected = 0;
                 if self.command_palette.open {
                     self.blur_editor_for_palette();
@@ -2765,8 +2946,10 @@ impl App {
             },
             Message::CommandPaletteQueryChanged(query) => {
                 self.command_palette.input = query;
-                self.command_palette
-                    .filter_commands(self.active_tab_supports_markdown_preview());
+                self.command_palette.filter_commands(
+                    self.active_tab_supports_markdown_preview(),
+                    self.is_remote(),
+                );
                 self.command_palette_selected = 0;
                 iced::widget::operation::focus(self.command_palette_input_id.clone())
             },
@@ -3645,7 +3828,8 @@ impl App {
                 definition_task
             },
             Message::AutosaveTick => {
-                if !self.editor_preferences.autosave_enabled {
+                if !self.editor_preferences.autosave_enabled || self.remote_save_blocked().is_some()
+                {
                     return iced::Task::none();
                 }
 
@@ -3708,6 +3892,7 @@ impl App {
                         tab.autosave_requested_at = Some(Instant::now());
                         self.notification =
                             Some(Notification::error(format!("Autosave failed: {err}")));
+                        return self.after_remote_io_error();
                     },
                 }
 
@@ -4305,9 +4490,41 @@ fn active_tab_after_close(active: Option<usize>, closed: usize, remaining: usize
     }
 }
 
+/// builds the search and fuzzy finder lists from a remote walk of `root`
+fn index_from_walk(root: &Path, files: Vec<PathBuf>) -> crate::message::WorkspaceIndex {
+    let mut search = Vec::with_capacity(files.len());
+    let mut fuzzy = Vec::with_capacity(files.len());
+    for path in files {
+        let display = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().to_string();
+        search.push((display.clone(), path.clone()));
+        fuzzy.push(crate::features::fuzzy_finder::FileEntry {
+            path,
+            display_name: display,
+        });
+    }
+    (search, fuzzy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_index_from_walk_shows_paths_relative_to_the_root() {
+        let (search, fuzzy) = index_from_walk(
+            Path::new("/srv/app"),
+            vec![PathBuf::from("/srv/app/src/main.rs")],
+        );
+
+        assert_eq!(
+            search,
+            [(
+                "src/main.rs".to_string(),
+                PathBuf::from("/srv/app/src/main.rs")
+            )]
+        );
+        assert_eq!(fuzzy[0].display_name, "src/main.rs");
+    }
 
     fn editor_tab(path: &str, content: &str) -> Tab {
         Tab {

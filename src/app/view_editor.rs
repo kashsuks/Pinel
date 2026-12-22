@@ -858,6 +858,10 @@ impl App {
                     _ => None,
                 });
 
+        if let Some(remote) = &self.remote {
+            left.push(self.view_remote_status_item(remote, item_color));
+        }
+
         if let Some((_, code_editor)) = active_editor {
             if let Some(command_line) = code_editor.vim_command_line() {
                 let command_line = truncate_subject(&command_line, STATUS_COMMAND_LINE_MAX_CHARS);
@@ -971,6 +975,48 @@ impl App {
         .into()
     }
 
+    /// the status bar's remote host item
+    fn view_remote_status_item<'a>(
+        &self,
+        remote: &'a crate::features::remote::RemoteWorkspace,
+        item_color: Color,
+    ) -> Element<'a, Message> {
+        use crate::features::remote::ConnectionState;
+
+        let (label, color) = match remote.state {
+            ConnectionState::Connecting => (
+                format!("SSH: connecting to {}...", remote.target),
+                item_color,
+            ),
+            ConnectionState::Connected => (format!("SSH: {}", remote.target), item_color),
+            ConnectionState::Disconnected(_) => (
+                format!("SSH: {} (disconnected)", remote.target),
+                theme().error,
+            ),
+        };
+        let label = truncate_subject(&label, STATUS_REMOTE_MAX_CHARS);
+        button(
+            row![
+                codicon::icon(Codicon::Remote, status_text_size()).color(color),
+                status_text(label, color),
+            ]
+            .spacing(space_1())
+            .align_y(iced::Alignment::Center),
+        )
+        .on_press(Message::RemoteMenuToggle)
+        .padding(0)
+        .style(move |_theme, status| button::Style {
+            background: None,
+            text_color: if matches!(status, button::Status::Hovered) {
+                theme().text_primary
+            } else {
+                color
+            },
+            ..Default::default()
+        })
+        .into()
+    }
+
     /// The editor area when no tab is open: a way in when no folder is open,
     /// the folders opened before, and the shortcuts worth knowing first.
     pub(super) fn view_welcome_screen(&self) -> iced::widget::Container<'_, Message> {
@@ -979,12 +1025,17 @@ impl App {
         let mut content =
             column![].spacing(WELCOME_SECTION_GAP).width(Length::Fixed(WELCOME_WIDTH));
 
-        let (title, subtitle) = match open_root {
-            Some(root) => (
+        let remote_target = self.remote.as_ref().map(|remote| remote.target.as_str());
+        let (title, subtitle) = match (open_root, remote_target) {
+            (Some(root), _) => (
                 root.file_name().unwrap_or_default().to_string_lossy().to_string(),
                 "Select a file from the sidebar to begin editing",
             ),
-            None => (
+            (None, Some(target)) => (
+                format!("Attached to {target}"),
+                "Open a folder on the remote host to browse its files",
+            ),
+            (None, None) => (
                 String::from("No folder open"),
                 "Open a folder to browse its files, or open a single file",
             ),
@@ -999,16 +1050,32 @@ impl App {
             .align_x(iced::Alignment::Center),
         );
 
-        if open_root.is_none() {
+        if open_root.is_none() && remote_target.is_some() {
             content = content.push(
-                container(
+                container(welcome_button(
+                    "Open Folder on Remote Host...",
+                    true,
+                    Message::RemoteOpenFolderPicker,
+                ))
+                .center_x(Length::Fill),
+            );
+        } else if open_root.is_none() {
+            content = content.push(
+                column![
                     row![
                         welcome_button("Open Folder…", true, Message::OpenFolderDialog),
                         welcome_button("Open File…", false, Message::OpenFileOrFolder),
                     ]
                     .spacing(space_3()),
-                )
-                .center_x(Length::Fill),
+                    welcome_button(
+                        "Connect to Remote Host...",
+                        false,
+                        Message::RemoteConnectStart
+                    ),
+                ]
+                .spacing(space_3())
+                .width(Length::Fill)
+                .align_x(iced::Alignment::Center),
             );
         }
 
@@ -1016,7 +1083,11 @@ impl App {
             .recent_folders
             .iter()
             .filter(|path| Some(path.as_path()) != open_root)
-            .take(RECENT_FOLDERS_SHOWN)
+            .take(if remote_target.is_some() {
+                0
+            } else {
+                RECENT_FOLDERS_SHOWN
+            })
             .collect();
         if !recent.is_empty() {
             let home = dirs::home_dir();
@@ -1033,6 +1104,23 @@ impl App {
                 )
             });
             content = content.push(welcome_section("Recent", rows));
+        }
+
+        let recent_remote = recent_remote_folders(&self.recent_remotes, remote_target, open_root);
+        if !recent_remote.is_empty() {
+            let rows = recent_remote.into_iter().map(|(target, folder)| {
+                let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+                let location = match folder.parent() {
+                    Some(parent) => format!("{target}:{}", parent.display()),
+                    None => target.to_string(),
+                };
+                welcome_row(
+                    ui_text(name.to_string()).size(text_md()).color(theme().text_primary),
+                    location,
+                    Message::RemoteConnect(target.to_string(), Some(folder.clone())),
+                )
+            });
+            content = content.push(welcome_section("Recent Remote", rows));
         }
 
         let is_mac = cfg!(target_os = "macos");
@@ -1075,6 +1163,22 @@ const WELCOME_SECTION_GAP: f32 = 28.0;
 
 /// How many recent folders the welcome screen lists.
 const RECENT_FOLDERS_SHOWN: usize = 5;
+
+fn recent_remote_folders<'a>(
+    remotes: &'a [crate::config::recent_remotes::RecentRemote],
+    attached_to: Option<&str>,
+    open_root: Option<&std::path::Path>,
+) -> Vec<(&'a str, &'a PathBuf)> {
+    remotes
+        .iter()
+        .filter(|remote| attached_to.is_none_or(|target| target == remote.target))
+        .flat_map(|remote| remote.folders.iter().map(move |f| (remote.target.as_str(), f)))
+        .filter(|(target, folder)| {
+            !(attached_to == Some(*target) && open_root == Some(folder.as_path()))
+        })
+        .take(RECENT_FOLDERS_SHOWN)
+        .collect()
+}
 
 /// A titled block of clickable rows on the welcome screen.
 fn welcome_section<'a>(
@@ -1230,7 +1334,7 @@ const _: () = assert!(VIM_PILL_LABEL_NUDGE <= VIM_PILL_PADDING_Y);
 /// [`status_text_size()`] text, which iced lays out at its default line height
 /// of 1.3 times the font size (15 × 1.3 = 19.5px). 35.5px in all, and the bar
 /// cannot grow with its contents.
-fn status_bar_height() -> f32 {
+pub(super) fn status_bar_height() -> f32 {
     space_2() + status_text_size() * 1.3 + space_2()
 }
 
@@ -1263,6 +1367,7 @@ const MONO_BOLD_FONT: iced::Font = iced::Font {
 
 /// Longest branch name the status bar shows before cutting it short.
 const STATUS_BRANCH_MAX_CHARS: usize = 32;
+const STATUS_REMOTE_MAX_CHARS: usize = 40;
 /// Longest Vim command line the status bar shows before cutting it short.
 const STATUS_COMMAND_LINE_MAX_CHARS: usize = 80;
 /// Longest diagnostic message the status bar shows before cutting it short.
@@ -1406,6 +1511,35 @@ fn diagnostic_summary(errors: usize, warnings: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn remotes() -> Vec<crate::config::recent_remotes::RecentRemote> {
+        vec![
+            crate::config::recent_remotes::RecentRemote {
+                target: "a".into(),
+                folders: vec![PathBuf::from("/srv/one"), PathBuf::from("/srv/two")],
+            },
+            crate::config::recent_remotes::RecentRemote {
+                target: "b".into(),
+                folders: vec![PathBuf::from("/home/b/x")],
+            },
+        ]
+    }
+
+    #[test]
+    fn test_recent_remote_folders_lists_every_host_when_local() {
+        let remotes = remotes();
+        let rows = recent_remote_folders(&remotes, None, None);
+        let targets: Vec<&str> = rows.iter().map(|(t, _)| *t).collect();
+        assert_eq!(targets, ["a", "a", "b"]);
+    }
+
+    #[test]
+    fn test_recent_remote_folders_attached_shows_only_that_host_minus_the_open_folder() {
+        let remotes = remotes();
+        let rows =
+            recent_remote_folders(&remotes, Some("a"), Some(std::path::Path::new("/srv/one")));
+        assert_eq!(rows, [("a", &PathBuf::from("/srv/two"))]);
+    }
     use crate::features::lsp::InlineDiagnostic;
     use iced_code_editor::{IndentStyle, VimMode};
     use std::path::Path;
