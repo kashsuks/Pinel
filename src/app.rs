@@ -123,6 +123,12 @@ pub struct Tab {
     pub autosave_in_flight: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct StartupRemote {
+    pub target: String,
+    pub folder: Option<PathBuf>,
+}
+
 pub struct MarkdownPreviewPane {
     pub source_path: PathBuf,
     pub state: MarkState,

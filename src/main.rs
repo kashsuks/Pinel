@@ -21,7 +21,6 @@ mod scripting;
 mod ssh;
 mod subscriptions;
 mod theme;
-mod tui;
 mod ui;
 mod vfs;
 mod wakatime;
@@ -41,17 +40,21 @@ fn main() -> iced::Result {
 
     match cli.command {
         Some(cli::Commands::Connect { target, path }) => {
-            if let Err(error) = tui::remote_browser::run(target, path) {
-                eprintln!("connect failed: {error:#}");
-                std::process::exit(1);
-            }
-            Ok(())
+            let remote = app::StartupRemote {
+                target,
+                folder: path.map(PathBuf::from),
+            };
+            run_gui(None, false, Some(remote))
         },
-        None => run_gui(cli.path, !cli.no_session),
+        None => run_gui(cli.path, !cli.no_session, None),
     }
 }
 
-fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result {
+fn run_gui(
+    startup_path: Option<PathBuf>,
+    persist_session: bool,
+    startup_remote: Option<app::StartupRemote>,
+) -> iced::Result {
     // `pinel .` passes a relative path, and language servers only attach to
     // absolute ones. If the working directory is unreadable, keep it as given.
     let startup_path = startup_path.map(|path| match std::env::current_dir() {
@@ -69,7 +72,13 @@ fn run_gui(startup_path: Option<PathBuf>, persist_session: bool) -> iced::Result
     let window_height = prefs.window_height.max(480.0);
 
     iced::application(
-        move || app::App::new_with_path(startup_path.clone(), persist_session),
+        move || {
+            app::App::new_with_path(
+                startup_path.clone(),
+                persist_session,
+                startup_remote.clone(),
+            )
+        },
         app::App::update,
         app::App::view,
     )

@@ -7,16 +7,18 @@ impl App {
     /// Creates the application state and schedules an initial update check.
     #[allow(dead_code)]
     pub fn new() -> (Self, iced::Task<Message>) {
-        Self::new_with_path(None, true)
+        Self::new_with_path(None, true, None)
     }
 
     /// Creates the application state, opening `startup_path` if given.
+    /// connecting to `startup_remote` (from `pinel connect`)
     ///
     /// When `persist_session` is false the saved session is never written,
     /// so a throwaway window (like `pinel connect`) leaves it untouched.
     pub fn new_with_path(
         startup_path: Option<std::path::PathBuf>,
         persist_session: bool,
+        startup_remote: Option<StartupRemote>,
     ) -> (Self, iced::Task<Message>) {
         let mut app = Self::default();
         app.persist_session = persist_session;
@@ -31,11 +33,14 @@ impl App {
             iced::Task::none()
         };
 
-        let startup_task = match startup_path {
-            Some(path) if path.is_dir() => iced::Task::done(Message::FolderOpened(path)),
-            Some(path) => Self::open_path_task(path),
+        let startup_task = match (startup_remote, startup_path) {
+            (Some(remote), _) => {
+                iced::Task::done(Message::RemoteConnect(remote.target, remote.folder))
+            },
+            (None, Some(path)) if path.is_dir() => iced::Task::done(Message::FolderOpened(path)),
+            (None, Some(path)) => Self::open_path_task(path),
             // An explicit CLI path always wins over the saved session.
-            None => app.restore_last_session_task(),
+            (None, None) => app.restore_last_session_task(),
         };
 
         // Commands init.lua ran with pinel.commands.run while starting up.

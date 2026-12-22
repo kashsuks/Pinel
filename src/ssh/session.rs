@@ -250,12 +250,14 @@ impl SshSession {
         Ok(parse_find_output(root, &stdout))
     }
 
+    #[cfg(test)]
     pub fn download_file(&self, remote_path: &Path, local_path: &Path) -> Result<()> {
         let contents = self.read(remote_path)?;
         crate::fs_util::write_atomic(local_path, contents)
             .with_context(|| format!("could not write {}", local_path.display()))
     }
 
+    #[cfg(test)]
     pub fn upload_file(&self, local_path: &Path, remote_path: &Path) -> Result<()> {
         let contents = std::fs::read(local_path)
             .with_context(|| format!("could not read {}", local_path.display()))?;
