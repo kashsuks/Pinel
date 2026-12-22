@@ -639,7 +639,9 @@ mod tests {
 
     #[test]
     fn connect_rejects_a_bad_target_before_running_ssh() {
-        let error = SshSession::connect("-oProxyCommand=id").err().expect("must fail");
+        let Err(error) = SshSession::connect("-oProxyCommand=id") else {
+            panic!("connecting to a target starting with '-' must fail");
+        };
 
         assert!(error.to_string().contains("must not start with '-'"));
     }
