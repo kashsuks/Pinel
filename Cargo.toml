@@ -21,7 +21,6 @@ unstable-comet = ["iced/debug"]
 video = ["dep:iced_video_player"]
 
 [dependencies]
-eframe = "0.29"
 image = "0.24"
 resvg = "0.29"
 usvg = "0.29"
