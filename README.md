@@ -36,7 +36,9 @@ Or with Cargo (Rust 1.88+):
 cargo install pinel --locked
 ```
 
-Prebuilt binaries are on the [releases page](https://github.com/kashsuks/pinel/releases/latest). There's no Windows build yet.
+Prebuilt binaries for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64) are on the [releases page](https://github.com/kashsuks/pinel/releases/latest). On Windows, download `pinel-windows-x86_64.exe` and run it; the build isn't signed yet, so choose **More info → Run anyway** if SmartScreen warns you.
+
+On Arch Linux, install `pinel-bin` (prebuilt) or `pinel` (built from source) from the AUR.
 
 Run `pinel .` to open the current folder.
 

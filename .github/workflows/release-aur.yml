@@ -38,6 +38,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Real checksums so makepkg verifies every download instead of trusting it.
+      - name: Compute source checksums
+        id: sums
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BINARY_NAME: ${{ inputs.binary_name }}
+        run: |
+          set -euo pipefail
+          sha() {
+            curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "$1" | sha256sum | cut -d' ' -f1
+          }
+          base="https://github.com/kashsuks/Pinel"
+          {
+            echo "source_tarball=$(sha "$base/archive/refs/tags/${RELEASE_TAG}.tar.gz")"
+            echo "linux_x86_64=$(sha "$base/releases/download/${RELEASE_TAG}/${BINARY_NAME}-linux-x86_64")"
+            echo "linux_arm64=$(sha "$base/releases/download/${RELEASE_TAG}/${BINARY_NAME}-linux-arm64")"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Generate PKGBUILD for source package
         if: matrix.build_from_source
         shell: bash
@@ -48,7 +67,7 @@ jobs:
           pkgver=${{ inputs.aur_version }}
           pkgrel=1
           pkgdesc="(somewhat) fast text editor written in rust (${{ inputs.release_channel }} release)"
-          arch=('x86_64')
+          arch=('x86_64' 'aarch64')
           url="https://github.com/kashsuks/Pinel"
           license=('GPL3')
           depends=()
@@ -56,7 +75,7 @@ jobs:
           provides=('pinel')
           conflicts=('pinel' 'pinel-dev')
           source=("$pkgname-$pkgver.tar.gz::https://github.com/kashsuks/Pinel/archive/refs/tags/${{ inputs.release_tag }}.tar.gz")
-          sha256sums=('SKIP')
+          sha256sums=('${{ steps.sums.outputs.source_tarball }}')
 
           build() {
               cd "$srcdir"/Pinel-*
@@ -82,14 +101,16 @@ jobs:
           pkgver=${{ inputs.aur_version }}
           pkgrel=1
           pkgdesc="(somewhat) fast text editor written in rust (${{ inputs.release_channel }} binary release)"
-          arch=('x86_64')
+          arch=('x86_64' 'aarch64')
           url="https://github.com/kashsuks/Pinel"
           license=('GPL3')
           depends=()
           provides=('pinel')
           conflicts=('pinel' 'pinel-bin' 'pinel-dev' 'pinel-bin-dev')
-          source=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ inputs.release_tag }}/${{ inputs.binary_name }}-linux-x86_64")
-          sha256sums=('SKIP')
+          source_x86_64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ inputs.release_tag }}/${{ inputs.binary_name }}-linux-x86_64")
+          source_aarch64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ inputs.release_tag }}/${{ inputs.binary_name }}-linux-arm64")
+          sha256sums_x86_64=('${{ steps.sums.outputs.linux_x86_64 }}')
+          sha256sums_aarch64=('${{ steps.sums.outputs.linux_arm64 }}')
 
           package() {
               install -Dm755 "$srcdir/pinel-$pkgver" "$pkgdir/usr/bin/pinel"
