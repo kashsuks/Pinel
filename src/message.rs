@@ -92,6 +92,9 @@ pub enum Message {
 
     TabSelected(usize),
     TabClosed(usize),
+    /// the user agreed to throw away unsaved edits in the tab at this index
+    /// the path makes sure the index still points at the same tab
+    TabCloseConfirmed(usize, PathBuf),
     ReopenClosedTab,
     CloseActiveTab,
 
@@ -191,6 +194,7 @@ pub enum Message {
     /// The window size save delay ran out. The number says which resize it was for.
     WindowSizeSave(u64),
     WindowCloseRequested(iced::window::Id),
+    WindowCloseConfirmed(iced::window::Id),
 
     NewFile,
     SaveAs,

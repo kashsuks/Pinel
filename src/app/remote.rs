@@ -434,13 +434,12 @@ pub(super) fn local_only_action(message: &Message) -> Option<&'static str> {
     }
 }
 
+pub(super) fn tab_is_unsaved(tab: &Tab) -> bool {
+    matches!(&tab.kind, TabKind::Editor { code_editor, .. } if code_editor.is_modified())
+}
+
 pub(super) fn unsaved_tab_count(tabs: &[Tab]) -> usize {
-    tabs.iter()
-        .filter(|tab| match &tab.kind {
-            TabKind::Editor { code_editor, .. } => code_editor.is_modified(),
-            _ => false,
-        })
-        .count()
+    tabs.iter().filter(|tab| tab_is_unsaved(tab)).count()
 }
 
 #[cfg(test)]
