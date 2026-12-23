@@ -210,6 +210,15 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false --prerelease
           fi
 
+  homebrew:
+    # Dev builds stay off Homebrew; the tap only tracks stable releases.
+    needs: [prepare-release, publish-release]
+    if: needs.prepare-release.outputs.should_release == 'true' && needs.prepare-release.outputs.release_channel == 'stable'
+    uses: ./.github/workflows/release-homebrew.yml
+    with:
+      release_tag: ${{ needs.prepare-release.outputs.release_tag }}
+    secrets: inherit
+
   aur:
     needs: [prepare-release, publish-release]
     if: needs.prepare-release.outputs.should_release == 'true'

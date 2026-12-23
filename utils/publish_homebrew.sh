@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 REPO="${PINEL_REPO:-kashsuks/Pinel}"
 FORMULA_NAME="${PINEL_HOMEBREW_FORMULA_NAME:-pinel}"
 CLASS_NAME="${PINEL_HOMEBREW_CLASS_NAME:-Pinel}"
-DESCRIPTION="${PINEL_HOMEBREW_DESC:-A lightweight editor built with rust}"
+DESCRIPTION="${PINEL_HOMEBREW_DESC:-Lightweight code editor built with Rust}"
 HOMEPAGE="${PINEL_HOMEBREW_HOMEPAGE:-https://github.com/${REPO}}"
 LICENSE_ID="${PINEL_HOMEBREW_LICENSE:-GPL-3.0-only}"
 MACOS_X86_ASSET="${PINEL_HOMEBREW_X86_ASSET:-pinel-macos-x86_64}"
@@ -174,29 +174,24 @@ cat > "$FORMULA_PATH" <<EOF
 class ${CLASS_NAME} < Formula
   desc "${DESCRIPTION}"
   homepage "${HOMEPAGE}"
-  version "${VERSION}"
-  license "${LICENSE_ID}"
-
-  on_intel do
+  if Hardware::CPU.arm?
+    url "${ARM_ASSET_URL}"
+    sha256 "${ARM_SHA256}"
+  else
     url "${X86_ASSET_URL}"
     sha256 "${X86_SHA256}"
   end
+  license "${LICENSE_ID}"
 
-  on_arm do
-    url "${ARM_ASSET_URL}"
-    sha256 "${ARM_SHA256}"
-  end
+  depends_on :macos
 
   def install
-    if Hardware::CPU.intel?
-      bin.install "${MACOS_X86_ASSET}" => "${FORMULA_NAME}"
-    else
-      bin.install "${MACOS_ARM_ASSET}" => "${FORMULA_NAME}"
-    end
+    asset = Hardware::CPU.arm? ? "${MACOS_ARM_ASSET}" : "${MACOS_X86_ASSET}"
+    bin.install asset => "${FORMULA_NAME}"
   end
 
   test do
-    system "#{bin}/${FORMULA_NAME}", "--help"
+    assert_match version.to_s, shell_output("#{bin}/${FORMULA_NAME} --version")
   end
 end
 EOF
