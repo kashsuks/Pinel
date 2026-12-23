@@ -45,10 +45,9 @@ Every release ships prebuilt binaries for:
 - Linux: x86_64 and ARM64
 - Windows: x86_64
 
-You can also install Pinel from [Crates.io](https://crates.io/crates/pinel) or, on Arch Linux, from the [AUR](https://aur.archlinux.org/packages/pinel-bin).
+You can also install Pinel with [Homebrew](https://github.com/kashsuks/homebrew-tap) on macOS, from [Crates.io](https://crates.io/crates/pinel), or, on Arch Linux, from the [AUR](https://aur.archlinux.org/packages/pinel-bin).
 
 There is planned support in the future for the following:
-- Homebrew (macOS)
 - Winget/Chocolatey (Windows)
 - `.deb`/`.rpm` packages for other Linux distros
 
@@ -71,7 +70,10 @@ Due to the extra security that macOS has for unverified apps, you will need to g
 
 *Optional*: You can also add this binary to your `$PATH` if you would like to just run it as `pinel`
 
-**For users looking for a Homebrew installation, hang tight, it will be available soon**
+With [Homebrew](https://brew.sh), you can install Pinel from its tap instead. It picks the right binary for your Mac and skips the Gatekeeper steps above:
+```bash
+brew install kashsuks/tap/pinel
+```
 
 ## 2.2 Windows
 
@@ -101,6 +103,11 @@ Once downloaded, run `chmod +x <path of the download>` and then `./<path of the 
 ## 2.4 Package managers
 
 Pinel currently has support through the following package managers:
+
+- [Homebrew](https://github.com/kashsuks/homebrew-tap) (macOS)
+```bash
+brew install kashsuks/tap/pinel
+```
 
 - [Crates.io](https://crates.io/crates/pinel) (needs Rust 1.88+)
 ```bash
