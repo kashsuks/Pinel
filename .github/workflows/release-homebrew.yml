@@ -1,0 +1,29 @@
+name: Release Homebrew
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        required: true
+        type: string
+
+jobs:
+  update-tap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out the tap
+        uses: actions/checkout@v4
+        with:
+          repository: kashsuks/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: homebrew-tap
+
+      - name: Update and push the formula
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          git -C homebrew-tap config user.name "github-actions[bot]"
+          git -C homebrew-tap config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          utils/publish_homebrew.sh --tag "$RELEASE_TAG" --tap-dir homebrew-tap --push

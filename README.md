@@ -24,6 +24,12 @@
 curl -fsSL https://pinel.netlify.app/install.sh | bash
 ```
 
+On macOS, with Homebrew:
+
+```bash
+brew install kashsuks/tap/pinel
+```
+
 Or with Cargo (Rust 1.88+):
 
 ```bash
