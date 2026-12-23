@@ -1,0 +1,2 @@
+# Serve the installer straight from the main repo so there is only one copy of it.
+/install.sh  https://raw.githubusercontent.com/kashsuks/pinel/master/install.sh  200!
