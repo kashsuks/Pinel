@@ -21,7 +21,7 @@ And if you wanted an editor that just gets things done without throwing everythi
 Here are some of the features that are currently working in Pinel:
 - Integrated terminal support
     - If you use MacOS, your `zsh` terminal works perfectly fine in Pinel using the `iced-term` package for Rust
-    - Not tested for Windows but will be tested and fixed in the next `@stable` release for Pinel. (keep an eye out on Crates and Github Releases)
+    - Windows builds are available too, but they're newer and less tested than macOS and Linux
 - LSP (Language Server Protocol) support
     - Out-of-the-box LSP support for Rust (rust-analzyer), Python (), Go, C/C++, and more!
     - Supports Autocomplete, and Hover Documentation
@@ -40,39 +40,40 @@ Pinel uses [Iced](https://iced.rs) for the GUI rendering due to its support for 
 
 # 2. Getting Started
 
-Pinel currently has active support for the following:
-- Mac Silicon (M1, M2, M3, etc)
-- Arch Linux
-- [Rust Package Manager Crates.io](https://crates.io)
-<!-- - [Arch Linux User Repository](https://aur.archlinux.org/) -->
+Every release ships prebuilt binaries for:
+- macOS: Apple Silicon (M1 and newer) and Intel
+- Linux: x86_64 and ARM64
+- Windows: x86_64
+
+You can also install Pinel with [Homebrew](https://github.com/kashsuks/homebrew-tap) on macOS, from [Crates.io](https://crates.io/crates/pinel), or, on Arch Linux, from the [AUR](https://aur.archlinux.org/packages/pinel-bin).
 
 There is planned support in the future for the following:
-- Other Linux distros
-- Homebrew (MacOS)
-- Winget/Chocolatey
+- Winget/Chocolatey (Windows)
+- `.deb`/`.rpm` packages for other Linux distros
 
 ## 2.1 macOS
 
-Lucky for you, I develop on MacOS therefore every version (Stable, Dev, Alpha, etc) is guaranteed to have every feature on MacOS. There have been plans to have the ability to use a .DMG file for users to easily install however that requires `Gatekeeper` access for Mac meaning I would need a developer account. 
+Lucky for you, I develop on macOS, therefore every version (Stable, Dev, Alpha, etc) is guaranteed to have every feature on macOS. There have been plans to ship a .DMG file so users can install easily, however that requires `Gatekeeper` access for Mac, meaning I would need a developer account.
 
-That aside, here is how you can install of MacOS.
-
-You can use the following command and paste it in your terminal:
+The easiest way to install is the install script. Paste this in your terminal:
 ```bash
 curl -fsSL https://pinel.netlify.app/install.sh | sh
 ```
-And the script will install the editor for usage!
+The script detects whether you're on Apple Silicon or Intel, downloads the matching binary and installs it to `~/.local/bin/pinel`.
 
 You can also download the binary from the [latest release](https://github.com/kashsuks/Pinel/releases/latest): `pinel-macos-arm64` for Apple Silicon (M1 and newer) or `pinel-macos-x86_64` for Intel Macs.
 
-Due to the extra security that MacOS has for unverified apps, you will need to grant the app some permissions (that Gatekeeper would otherwise give by default). Here are the steps to follow:
-- Copy the path of your installation
-- Go to your terminal of choice and type in `chmod +x <the path to the install>`
+Due to the extra security that macOS has for unverified apps, you will need to grant the app some permissions (that Gatekeeper would otherwise give by default). Here are the steps to follow:
+- Copy the path of your download
+- Go to your terminal of choice and type in `chmod +x <the path to the download>`
 - Then run `./pinel-macos-arm64` (or `./pinel-macos-x86_64` on Intel)
 
-*Optional*: You can also add this new binary to your `$PATH` if you would like to just refer to the app as `Pinel`
+*Optional*: You can also add this binary to your `$PATH` if you would like to just run it as `pinel`
 
-**For users looking for a Homebrew installation, hang tight it will be available soon**
+With [Homebrew](https://brew.sh), you can install Pinel from its tap instead. It picks the right binary for your Mac and skips the Gatekeeper steps above:
+```bash
+brew install kashsuks/tap/pinel
+```
 
 ## 2.2 Windows
 
@@ -90,22 +91,35 @@ The easiest way to install on Linux is with the install script:
 ```bash
 curl -fsSL https://pinel.netlify.app/install.sh | sh
 ```
-The script automatically detects your architecture and downloads the correct binary.
+The script automatically detects your architecture, downloads the correct binary and installs it to `~/.local/bin/pinel`.
 
-Alternatively, grab the binary directly from the [latest release](https://github.com/kashsuks/Pinel/releases):
+Alternatively, grab the binary directly from the [latest release](https://github.com/kashsuks/Pinel/releases/latest):
 
 - **x86_64 (most desktops/servers):** `pinel-linux-x86_64`
 - **ARM64 (Raspberry Pi, ARM servers):** `pinel-linux-arm64`
 
-Once downloaded, run `chmod +x <path of the install>` and then `./<path of the install>` to make it executable and launch it.
+Once downloaded, run `chmod +x <path of the download>` and then `./<path of the download>` to make it executable and launch it.
 
 ## 2.4 Package managers
 
 Pinel currently has support through the following package managers:
 
-- [Crates.io](https://crates.io/crates/pinel)
+- [Homebrew](https://github.com/kashsuks/homebrew-tap) (macOS)
 ```bash
-cargo install pinel
+brew install kashsuks/tap/pinel
+```
+
+- [Crates.io](https://crates.io/crates/pinel) (needs Rust 1.88+)
+```bash
+cargo install pinel --locked
+```
+
+- [Arch Linux User Repository](https://aur.archlinux.org/packages/pinel-bin) (x86_64 and ARM64)
+```bash
+# Prebuilt binary
+yay -S pinel-bin
+# Or build from source
+yay -S pinel
 ```
 
 ## 3. Internal API
