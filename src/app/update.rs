@@ -581,6 +581,26 @@ impl App {
         self.vim_refresh_cursor_style();
     }
 
+    fn close_tab_and_select(&mut self, idx: usize) -> iced::Task<Message> {
+        let was_active = self.active_tab == Some(idx);
+        self.close_tab(idx, true);
+        if let Some(next) = self.active_tab.filter(|_| was_active) {
+            return self.update_message(Message::TabSelected(next));
+        }
+        iced::Task::none()
+    }
+
+    async fn confirm_discard(title: &'static str, description: String) -> bool {
+        rfd::AsyncMessageDialog::new()
+            .set_level(rfd::MessageLevel::Warning)
+            .set_title(title)
+            .set_description(description)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show()
+            .await
+            == rfd::MessageDialogResult::Yes
+    }
+
     fn delete_remote_entry_task(
         fs: crate::vfs::SharedFs,
         path: PathBuf,
@@ -1275,10 +1295,31 @@ impl App {
                 },
             ),
             Message::TabClosed(idx) => {
-                let was_active = self.active_tab == Some(idx);
-                self.close_tab(idx, true);
-                if let Some(next) = self.active_tab.filter(|_| was_active) {
-                    return self.update_message(Message::TabSelected(next));
+                let Some(tab) = self.tabs.get(idx) else {
+                    return iced::Task::none();
+                };
+                if !super::remote::tab_is_unsaved(tab) {
+                    return self.close_tab_and_select(idx);
+                }
+                let path = tab.path.clone();
+                let description = format!(
+                    "\"{}\" has unsaved changes. Close it and discard them?",
+                    tab.name
+                );
+                iced::Task::perform(
+                    Self::confirm_discard("Unsaved changes", description),
+                    move |discard| {
+                        if discard {
+                            Message::TabCloseConfirmed(idx, path.clone())
+                        } else {
+                            Message::FileTreeRefresh
+                        }
+                    },
+                )
+            },
+            Message::TabCloseConfirmed(idx, path) => {
+                if self.tabs.get(idx).is_some_and(|tab| tab.path == path) {
+                    return self.close_tab_and_select(idx);
                 }
                 iced::Task::none()
             },
@@ -3427,6 +3468,27 @@ impl App {
                 iced::Task::none()
             },
             Message::WindowCloseRequested(id) => {
+                let unsaved = super::remote::unsaved_tab_count(&self.tabs);
+                if unsaved == 0 {
+                    return self.update_message(Message::WindowCloseConfirmed(id));
+                }
+                let description = if unsaved == 1 {
+                    "1 tab has unsaved changes. Quit and discard them?".to_string()
+                } else {
+                    format!("{unsaved} tabs have unsaved changes. Quit and discard them?")
+                };
+                iced::Task::perform(
+                    Self::confirm_discard("Unsaved changes", description),
+                    move |quit| {
+                        if quit {
+                            Message::WindowCloseConfirmed(id)
+                        } else {
+                            Message::FileTreeRefresh
+                        }
+                    },
+                )
+            },
+            Message::WindowCloseConfirmed(id) => {
                 self.flush_window_size();
                 if self.editor_preferences.restore_session_enabled {
                     self.sync_session_state();
