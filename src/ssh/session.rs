@@ -145,7 +145,8 @@ impl SshSession {
         );
 
         let output = self.run_ssh_bytes(&script)?;
-        let mut fields = output.stdout.split(|byte| *byte == 0);
+        let stdout = ensure_success_bytes(output, "ssh directory listing failed")?;
+        let mut fields = stdout.split(|byte| *byte == 0);
         let mut entries = Vec::new();
 
         while let Some(kind) = fields.next() {
@@ -405,8 +406,12 @@ fn ssh_command(control: Option<&Path>, target: &str, remote_command: &str) -> Co
             .arg("-o")
             .arg("BatchMode=yes");
     }
-    cmd.arg("--").arg(target).arg(remote_command);
+    cmd.arg("--").arg(target).arg(posix_command(remote_command));
     cmd
+}
+
+fn posix_command(script: &str) -> String {
+    format!("sh -c {}", shell_quote(script))
 }
 
 /// `ControlPath=<socket>`, with `%` doubled since ssh expands `%` tokens in it.
@@ -540,7 +545,7 @@ mod tests {
         let cmd = ssh_command(None, "user@host", "true");
 
         assert_eq!(cmd.get_program(), "ssh");
-        assert_eq!(args(&cmd), ["--", "user@host", "true"]);
+        assert_eq!(args(&cmd), ["--", "user@host", "sh -c 'true'"]);
     }
 
     #[test]
@@ -551,6 +556,16 @@ mod tests {
         let args = args(&cmd);
         assert_eq!(args[0], "--");
         assert_eq!(args[1], "-oProxyCommand=touch /tmp/pwned");
+    }
+
+    #[test]
+    fn test_ssh_command_runs_the_script_under_sh() {
+        let cmd = ssh_command(None, "user@host", "for f in .?* *; do echo \"$f\"; done");
+
+        assert_eq!(
+            args(&cmd)[2],
+            r#"sh -c 'for f in .?* *; do echo "$f"; done'"#
+        );
     }
 
     #[test]
@@ -568,7 +583,7 @@ mod tests {
                 "BatchMode=yes",
                 "--",
                 "user@host",
-                "true"
+                "sh -c 'true'"
             ]
         );
     }
