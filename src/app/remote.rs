@@ -85,8 +85,8 @@ impl App {
                 self.remote_picker.close();
                 self.connect_remote(target, None)
             },
-            Some(PickerAction::OpenFolder(_)) if self.remote_save_blocked().is_some() => {
-                self.notification = self.remote_save_blocked().map(Notification::error);
+            Some(PickerAction::OpenFolder(_)) if self.remote_link_down().is_some() => {
+                self.notification = self.remote_link_down().map(Notification::error);
                 iced::Task::none()
             },
             Some(PickerAction::OpenFolder(folder)) => {
@@ -168,8 +168,18 @@ impl App {
         if let Err(e) = crate::config::recent_remotes::save(&self.recent_remotes) {
             eprintln!("Failed to save recent remote hosts: {e}");
         }
-        self.close_workspace();
-        self.notification = Some(Notification::success(format!("Connected to {target}")));
+
+        // tabs edited while the connection was being set up stay open,
+        // opening a remote folder is refused until they're saved
+        let unsaved = unsaved_tab_count(&self.tabs);
+        if unsaved > 0 {
+            self.notification = Some(Notification::error(format!(
+                "Connected to {target}. Save or close {unsaved} modified tab(s) before opening a remote folder"
+            )));
+        } else {
+            self.close_workspace();
+            self.notification = Some(Notification::success(format!("Connected to {target}")));
+        }
 
         // start in the remote home folder, ssh logs in there
         iced::Task::perform(
@@ -316,7 +326,16 @@ impl App {
         }
     }
 
+    // only blocks when the open workspace is on the host, local tabs still
+    // save normally while the first connection is set up
     pub(super) fn remote_save_blocked(&self) -> Option<String> {
+        if !self.workspace_fs().is_remote() {
+            return None;
+        }
+        self.remote_link_down()
+    }
+
+    fn remote_link_down(&self) -> Option<String> {
         let remote = self.remote.as_ref()?;
         (!remote.is_connected())
             .then(|| format!("Not connected to {}. Reconnect to save.", remote.target))
