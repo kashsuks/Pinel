@@ -188,9 +188,12 @@ impl SshSession {
     /// Replaces the remote file at `path` with `contents` without ever
     /// leaving it half written.
     ///
-    /// The bytes go to `<path>.pinel-tmp` beside it, which only replaces the
-    /// original once it holds every byte, and gets the original's mode first.
-    /// If the connection drops part way, the original is untouched.
+    /// If `path` is a symlink, its target is written and the link is kept
+    ///
+    /// The bytes go to a private temp file (from `mktemp`, under `umask 077`)
+    /// next to the target. That file replaces the original only once it holds every byte
+    /// and it gets the original's mode first. If the connection drops part way, the original is
+    /// untouched.
     pub fn write_atomic(&self, path: &Path, contents: Vec<u8>) -> Result<()> {
         let script = atomic_write_script(path, contents.len());
         let output = self.run_ssh_with_stdin(&script, contents)?;
@@ -484,20 +487,28 @@ fn ensure_success_with_stdout(output: Output, context: &str) -> Result<String> {
 fn atomic_write_script(path: &Path, len: usize) -> String {
     let path = shell_quote(&path.to_string_lossy());
     format!(
-        "p={path}; t=\"$p.pinel-tmp\"; \
-         mode=; \
+        "p={path}; \
+         um=$(umask); umask 077; \
+         if [ -L \"$p\" ]; then \
+            r=$(readlink -f -- \"$p\" 2>/dev/null || realpath -- \"$p\" 2>/dev/null); \
+            if [ -z \"$r\" ]; then echo \"could not resolve symlink $p\" >&2; exit 1; fi; \
+            p=$r; \
+         fi; \
          if [ -e \"$p\" ]; then \
              mode=$(stat -c %a -- \"$p\" 2>/dev/null || stat -f %Lp \"$p\" 2>/dev/null); \
+         else \
+            mode=$(printf '%o' $((0666 & ~0$um))); \
          fi; \
-         cat > \"$t\" || {{ rm -f -- \"$t\"; exit 1; }}; \
+         t=$(mktemp \"$(dirname -- \"$p\")/.pinel-tmp.XXXXXX\") || exit 1; \
+         trap 'rm -f -- \"$t\"' EXIT; trap 'exit 1' HUP INT TERM; \
+         cat > \"$t\" || exit 1; \
          size=$(wc -c < \"$t\" | tr -d ' '); \
          if [ \"$size\" != {len} ]; then \
-             rm -f -- \"$t\"; \
              echo \"upload was cut short ($size of {len} bytes)\" >&2; \
              exit 1; \
          fi; \
-         if [ -n \"$mode\" ]; then chmod -- \"$mode\" \"$t\" || {{ rm -f -- \"$t\"; exit 1; }}; fi; \
-         mv -f -- \"$t\" \"$p\" || {{ rm -f -- \"$t\"; exit 1; }}"
+         if [ -n \"$mode\" ]; then chmod -- \"$mode\" \"$t\" || exit 1; fi; \
+         mv -f -- \"$t\" \"$p\""
     )
 }
 
@@ -796,6 +807,63 @@ mod tests {
             std::fs::read_dir(dir.path())?.count(),
             1,
             "temp file left behind"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_write_script_writes_through_a_symlink(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let target = dir.path().join("real.env");
+        let link = dir.path().join(".env");
+        std::fs::write(&target, "SECRET=old")?;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+        std::os::unix::fs::symlink("real.env", &link)?;
+
+        let output = run_atomic_write_locally(&link, 10, b"SECRET=new")?;
+
+        assert!(output.status.success(), "{output:?}");
+        assert!(std::fs::symlink_metadata(&link)?.file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&target)?, "SECRET=new");
+        assert_eq!(
+            std::fs::metadata(&target)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path())?.count(),
+            2,
+            "temp file left behind"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_atomic_write_script_new_file_gets_the_umask_mode(
+    ) -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("new.txt");
+
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(format!("umask 022; {}", atomic_write_script(&path, 3)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().ok_or("no stdin")?.write_all(b"new")?;
+        let output = child.wait_with_output()?;
+
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o644
         );
         Ok(())
     }
