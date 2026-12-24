@@ -1779,12 +1779,12 @@ impl App {
             Message::FileTreeRenamed(old_path, result) => {
                 match result {
                     Ok(new_path) => {
-                        let new_name =
-                            new_path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        for tab in &mut self.tabs {
-                            if tab.path == old_path {
-                                tab.path = new_path.clone();
-                                tab.name = new_name.clone();
+                        retarget_renamed_tabs(&mut self.tabs, &old_path, &new_path);
+                        if let Some(preview) = &mut self.markdown_preview {
+                            if let Some(moved) =
+                                rebase_path(&preview.source_path, &old_path, &new_path)
+                            {
+                                preview.source_path = moved;
                             }
                         }
                     },
@@ -4425,6 +4425,34 @@ fn tab_index_for_path<'a>(
     paths.into_iter().position(|path| path == target)
 }
 
+fn rebase_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    if rest.as_os_str().is_empty() {
+        Some(new.to_path_buf())
+    } else {
+        Some(new.join(rest))
+    }
+}
+
+/// points every tab at or under `old` to its new location under `new`
+fn retarget_renamed_tabs(tabs: &mut [Tab], old: &Path, new: &Path) {
+    for tab in tabs {
+        let Some(moved) = rebase_path(&tab.path, old, new) else {
+            continue;
+        };
+        if tab.path == old {
+            tab.name = moved.file_name().unwrap_or_default().to_string_lossy().to_string();
+        }
+        tab.path = moved;
+        // the write in flight targets the old path and its result won't find
+        // this tab any more, so clear the flag and save again at the new path
+        if tab.autosave_in_flight {
+            tab.autosave_in_flight = false;
+            tab.autosave_requested_at = Some(Instant::now());
+        }
+    }
+}
+
 /// Marks the first tab at `path` as saved after a manual save wrote
 /// `saved_content` to disk.
 ///
@@ -4592,6 +4620,34 @@ mod tests {
             &saved_content
         ));
         assert!(tab_is_modified(&tabs[0]));
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_moves_tabs_inside_folder() {
+        let mut tabs = vec![
+            editor_tab("/p/src/a.rs", "a"),
+            editor_tab("/p/src2/b.rs", "b"),
+        ];
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/src"), Path::new("/p/lib"));
+        assert_eq!(tabs[0].path, PathBuf::from("/p/lib/a.rs"));
+        assert_eq!(tabs[1].path, PathBuf::from("/p/src2/b.rs"));
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_renames_file_tab() {
+        let mut tabs = vec![editor_tab("/p/old.rs", "a")];
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/old.rs"), Path::new("/p/new.rs"));
+        assert_eq!(tabs[0].path, PathBuf::from("/p/new.rs"));
+        assert_eq!(tabs[0].name, "new.rs");
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_requeues_in_flight_autosave() {
+        let mut tabs = vec![editor_tab("/p/src/a.rs", "a")];
+        tabs[0].autosave_in_flight = true;
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/src"), Path::new("/p/lib"));
+        assert!(!tabs[0].autosave_in_flight);
+        assert!(tabs[0].autosave_requested_at.is_some());
     }
 
     #[test]
