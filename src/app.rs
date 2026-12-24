@@ -114,8 +114,23 @@ impl std::fmt::Debug for TabKind {
     }
 }
 
+/// Stable identity for an open tab, so async results find their tab even
+/// after tabs are moved, closed, or renamed
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+impl TabId {
+    /// returns an id no other tab in this process has used
+    pub fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Debug)]
 pub struct Tab {
+    pub id: TabId,
     pub path: PathBuf,
     pub name: String,
     pub kind: TabKind,

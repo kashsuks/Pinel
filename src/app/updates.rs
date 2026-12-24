@@ -1,6 +1,6 @@
 //! Update tasks and notification policy at the application boundary.
 
-use super::{App, Tab, TabKind, UpdateInfo};
+use super::{App, Tab, TabId, TabKind, UpdateInfo};
 use crate::features::updater;
 use crate::message::Message;
 use iced::widget::markdown;
@@ -122,6 +122,7 @@ impl App {
 
 fn release_notes_tab(notes: &updater::ReleaseNotes) -> Tab {
     Tab {
+        id: TabId::next(),
         path: PathBuf::from(format!("pinel:release-notes:{}", notes.version)),
         name: format!("What's New — {}", notes.version),
         kind: TabKind::Preview {

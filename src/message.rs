@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use iced_code_editor::LspOverlayMessage;
 use iced_term::Event as TerminalEvent;
 
+use crate::app::TabId;
+
 /// This file is responsible for internal messages
 /// Used to send internal flags and data transfer to trigger
 /// Other instances of Message types.
@@ -85,8 +87,8 @@ pub enum Message {
     WorkspaceIndexed(u64, PathBuf, Result<WorkspaceIndex, String>),
 
     SaveFile,
-    SaveCurrentFileAs(PathBuf),
-    CurrentFileSavedAs(PathBuf),
+    SaveCurrentFileAs(TabId, PathBuf),
+    CurrentFileSavedAs(TabId, PathBuf, String),
     /// A manual save finished for the tab at this path; carries the content that was written.
     FileSaved(PathBuf, String, Result<(), String>),
 

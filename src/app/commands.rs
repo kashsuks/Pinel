@@ -48,6 +48,7 @@ impl App {
             "New File" => {
                 let editor = self.configured_code_editor("", "txt");
                 self.tabs.push(Tab {
+                    id: TabId::next(),
                     path: PathBuf::from("untitled"),
                     name: "untitled".to_string(),
                     kind: TabKind::Editor {
