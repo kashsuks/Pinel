@@ -423,15 +423,15 @@ fn message_bubble<'a>(
     };
 
     let body: Element<'a, Message> = match (message.role, markdown_items) {
-        (ChatRole::Assistant, Some(items)) => container(
-            markdown::view(items, markdown_settings()).map(Message::MarkdownLinkClicked),
-        )
-        // Markdown body text inherits the container color, not its style.
-        .style(|_| container::Style {
-            text_color: Some(theme().text_primary),
-            ..Default::default()
-        })
-        .into(),
+        (ChatRole::Assistant, Some(items)) => {
+            container(markdown::view(items, markdown_settings()).map(Message::MarkdownLinkClicked))
+                // Markdown body text inherits the container color, not its style.
+                .style(|_| container::Style {
+                    text_color: Some(theme().text_primary),
+                    ..Default::default()
+                })
+                .into()
+        },
         _ => ui_text(message.content.as_str())
             .size(text_body())
             .line_height(1.5)
