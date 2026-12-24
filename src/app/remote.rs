@@ -427,7 +427,7 @@ pub(super) fn local_only_action(message: &Message) -> Option<&'static str> {
     match message {
         Message::OpenFileOrFolder => Some("Opening a local file"),
         Message::OpenFolderDialog | Message::FolderOpened(_) => Some("Opening a local folder"),
-        Message::SaveAs | Message::SaveCurrentFileAs(_) => Some("Save As"),
+        Message::SaveAs | Message::SaveCurrentFileAs(..) => Some("Save As"),
         Message::FileTreeReveal => Some("Revealing a file"),
         Message::ToggleSearch => Some("Workspace search"),
         _ => None,
@@ -448,6 +448,7 @@ mod tests {
 
     fn editor_tab(path: &str, content: &str) -> Tab {
         Tab {
+            id: TabId::next(),
             path: PathBuf::from(path),
             name: path.to_string(),
             kind: TabKind::Editor {

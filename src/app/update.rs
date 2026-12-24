@@ -1483,6 +1483,7 @@ impl App {
                 };
 
                 self.tabs.push(Tab {
+                    id: TabId::next(),
                     path,
                     name,
                     kind: tab_kind,
@@ -1820,12 +1821,12 @@ impl App {
             Message::FileTreeRenamed(old_path, result) => {
                 match result {
                     Ok(new_path) => {
-                        let new_name =
-                            new_path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        for tab in &mut self.tabs {
-                            if tab.path == old_path {
-                                tab.path = new_path.clone();
-                                tab.name = new_name.clone();
+                        retarget_renamed_tabs(&mut self.tabs, &old_path, &new_path);
+                        if let Some(preview) = &mut self.markdown_preview {
+                            if let Some(moved) =
+                                rebase_path(&preview.source_path, &old_path, &new_path)
+                            {
+                                preview.source_path = moved;
                             }
                         }
                     },
@@ -2021,50 +2022,28 @@ impl App {
                 self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                 iced::Task::none()
             },
-            Message::SaveCurrentFileAs(path) => {
-                if let Some(idx) = self.active_tab {
-                    if let Some(tab) = self.tabs.get(idx) {
-                        if let TabKind::Editor {
-                            ref code_editor, ..
-                        } = tab.kind
-                        {
-                            let content = code_editor.content();
-                            return iced::Task::perform(
-                                async move {
-                                    let result =
-                                        crate::fs_util::write_atomic(&path, content.clone())
-                                            .map_err(|e| e.to_string());
-                                    (path, content, result)
-                                },
-                                |(path, content, result)| match result {
-                                    Ok(()) => Message::CurrentFileSavedAs(path),
-                                    Err(err) => Message::FileSaved(path, content, Err(err)),
-                                },
-                            );
-                        }
-                    }
-                }
-                iced::Task::none()
+            Message::SaveCurrentFileAs(id, path) => {
+                let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+                    return iced::Task::none();
+                };
+                let TabKind::Editor { code_editor, .. } = &tab.kind else {
+                    return iced::Task::none();
+                };
+                let content = code_editor.content();
+                iced::Task::perform(
+                    async move {
+                        let result = crate::fs_util::write_atomic(&path, content.clone())
+                            .map_err(|e| e.to_string());
+                        (path, content, result)
+                    },
+                    move |(path, content, result)| match result {
+                        Ok(()) => Message::CurrentFileSavedAs(id, path, content),
+                        Err(err) => Message::FileSaved(path, content, Err(err)),
+                    },
+                )
             },
-            Message::CurrentFileSavedAs(path) => {
-                if let Some(idx) = self.active_tab {
-                    if let Some(tab) = self.tabs.get_mut(idx) {
-                        tab.name =
-                            path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        tab.path = path.clone();
-
-                        if let TabKind::Editor {
-                            ref mut code_editor,
-                            ..
-                        } = tab.kind
-                        {
-                            code_editor.mark_saved();
-                            code_editor.lsp_did_save();
-                        }
-                        tab.autosave_requested_at = None;
-                        tab.autosave_in_flight = false;
-                    }
-                }
+            Message::CurrentFileSavedAs(id, path, saved_content) => {
+                apply_save_as(&mut self.tabs, id, &path, &saved_content);
 
                 self.recent_files.retain(|p| p != &path);
                 self.recent_files.insert(0, path.clone());
@@ -2361,6 +2340,7 @@ impl App {
                             },
                             None => {
                                 self.tabs.push(Tab {
+                                    id: TabId::next(),
                                     path,
                                     name,
                                     kind,
@@ -3499,6 +3479,7 @@ impl App {
                 let new_path = PathBuf::from("untitled");
                 let editor = self.configured_code_editor("", "txt");
                 self.tabs.push(Tab {
+                    id: TabId::next(),
                     path: new_path,
                     name: "untitled".to_string(),
                     kind: TabKind::Editor {
@@ -3581,19 +3562,25 @@ impl App {
                 }
                 iced::Task::none()
             },
-            Message::SaveAs => iced::Task::perform(
-                async {
-                    rfd::AsyncFileDialog::new()
-                        .set_title("Save As")
-                        .save_file()
-                        .await
-                        .map(|handle| handle.path().to_path_buf())
-                },
-                |result| match result {
-                    Some(path) => Message::SaveCurrentFileAs(path),
-                    None => Message::FileTreeRefresh,
-                },
-            ),
+            Message::SaveAs => {
+                let Some(id) = self.active_tab.and_then(|idx| self.tabs.get(idx)).map(|t| t.id)
+                else {
+                    return iced::Task::none();
+                };
+                iced::Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Save As")
+                            .save_file()
+                            .await
+                            .map(|handle| handle.path().to_path_buf())
+                    },
+                    move |result| match result {
+                        Some(path) => Message::SaveCurrentFileAs(id, path),
+                        None => Message::FileTreeRefresh,
+                    },
+                )
+            },
             Message::WakaTimeApiKeyChanged(key) => {
                 self.wakatime.api_key = key;
                 iced::Task::none()
@@ -4487,6 +4474,52 @@ fn tab_index_for_path<'a>(
     paths.into_iter().position(|path| path == target)
 }
 
+fn rebase_path(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(old).ok()?;
+    if rest.as_os_str().is_empty() {
+        Some(new.to_path_buf())
+    } else {
+        Some(new.join(rest))
+    }
+}
+
+/// points every tab at or under `old` to its new location under `new`
+fn retarget_renamed_tabs(tabs: &mut [Tab], old: &Path, new: &Path) {
+    for tab in tabs {
+        let Some(moved) = rebase_path(&tab.path, old, new) else {
+            continue;
+        };
+        if tab.path == old {
+            tab.name = moved.file_name().unwrap_or_default().to_string_lossy().to_string();
+        }
+        tab.path = moved;
+        // the write in flight targets the old path and its result won't find
+        // this tab any more, so clear the flag and save again at the new path
+        if tab.autosave_in_flight {
+            tab.autosave_in_flight = false;
+            tab.autosave_requested_at = Some(Instant::now());
+        }
+    }
+}
+
+fn apply_save_as(tabs: &mut [Tab], id: TabId, path: &Path, saved_content: &str) {
+    let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) else {
+        return;
+    };
+    tab.path = path.to_path_buf();
+    tab.name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+    tab.autosave_in_flight = false;
+    tab.autosave_requested_at = None;
+    if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
+        if code_editor.content() == saved_content {
+            code_editor.mark_saved();
+            code_editor.lsp_did_save();
+        } else {
+            tab.autosave_requested_at = Some(Instant::now());
+        }
+    }
+}
+
 /// Marks the first tab at `path` as saved after a manual save wrote
 /// `saved_content` to disk.
 ///
@@ -4590,6 +4623,7 @@ mod tests {
 
     fn editor_tab(path: &str, content: &str) -> Tab {
         Tab {
+            id: TabId::next(),
             path: PathBuf::from(path),
             name: path.to_string(),
             kind: TabKind::Editor {
@@ -4654,6 +4688,58 @@ mod tests {
             &saved_content
         ));
         assert!(tab_is_modified(&tabs[0]));
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_moves_tabs_inside_folder() {
+        let mut tabs = vec![
+            editor_tab("/p/src/a.rs", "a"),
+            editor_tab("/p/src2/b.rs", "b"),
+        ];
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/src"), Path::new("/p/lib"));
+        assert_eq!(tabs[0].path, PathBuf::from("/p/lib/a.rs"));
+        assert_eq!(tabs[1].path, PathBuf::from("/p/src2/b.rs"));
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_renames_file_tab() {
+        let mut tabs = vec![editor_tab("/p/old.rs", "a")];
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/old.rs"), Path::new("/p/new.rs"));
+        assert_eq!(tabs[0].path, PathBuf::from("/p/new.rs"));
+        assert_eq!(tabs[0].name, "new.rs");
+    }
+
+    #[test]
+    fn test_retarget_renamed_tabs_requeues_in_flight_autosave() {
+        let mut tabs = vec![editor_tab("/p/src/a.rs", "a")];
+        tabs[0].autosave_in_flight = true;
+        retarget_renamed_tabs(&mut tabs, Path::new("/p/src"), Path::new("/p/lib"));
+        assert!(!tabs[0].autosave_in_flight);
+        assert!(tabs[0].autosave_requested_at.is_some());
+    }
+
+    #[test]
+    fn test_apply_save_as_targets_tab_by_id_not_active() {
+        let mut tabs = vec![editor_tab("untitled", "a"), editor_tab("untitled", "b")];
+        let content = modify_tab(&mut tabs[0], "x");
+        let _ = modify_tab(&mut tabs[1], "y");
+        let id = tabs[0].id;
+        apply_save_as(&mut tabs, id, Path::new("/p/a.txt"), &content);
+        assert_eq!(tabs[0].path, PathBuf::from("/p/a.txt"));
+        assert!(!tab_is_modified(&tabs[0]));
+        assert_eq!(tabs[1].path, PathBuf::from("untitled"));
+        assert!(tab_is_modified(&tabs[1]));
+    }
+
+    #[test]
+    fn test_apply_save_as_keeps_tab_modified_when_content_changed() {
+        let mut tabs = vec![editor_tab("untitled", "a")];
+        let content = modify_tab(&mut tabs[0], "x");
+        let _ = modify_tab(&mut tabs[0], "z");
+        let id = tabs[0].id;
+        apply_save_as(&mut tabs, id, Path::new("/p/a.txt"), &content);
+        assert!(tab_is_modified(&tabs[0]));
+        assert!(tabs[0].autosave_requested_at.is_some());
     }
 
     #[test]
