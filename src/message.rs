@@ -94,6 +94,8 @@ pub enum Message {
     CurrentFileSavedAs(TabId, PathBuf, String),
     /// A manual save finished for the tab at this path; carries the content that was written.
     FileSaved(PathBuf, String, Result<Option<SystemTime>, WriteError>),
+    WindowFocused,
+    DiskMtimesCheck(Vec<(PathBuf, Option<SystemTime>)>),
     DiskConflictResolved(PathBuf, ConflictChoice),
     FileReloaded(PathBuf, Result<String, String>, Option<SystemTime>, bool),
 

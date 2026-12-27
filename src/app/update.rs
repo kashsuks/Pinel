@@ -446,6 +446,26 @@ impl App {
         )
     }
 
+    fn check_tabs_on_disk_task(&self) -> iced::Task<Message> {
+        let paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                matches!(tab.kind, TabKind::Editor { .. })
+                    && tab.disk_mtime.is_some()
+                    && tab.disk_conflict == disk_sync::DiskConflict::None
+            })
+            .map(|tab| tab.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return iced::Task::none();
+        }
+        iced::Task::perform(
+            disk_sync::stat_all(self.workspace_fs(), paths),
+            Message::DiskMtimesCheck,
+        )
+    }
+
     fn reload_tab_task(
         fs: crate::vfs::SharedFs,
         path: PathBuf,
@@ -2065,6 +2085,27 @@ impl App {
                 }
                 self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                 iced::Task::none()
+            },
+            Message::WindowFocused => {
+                let refresh = self.update_message(Message::FileTreeRefresh);
+                iced::Task::batch([refresh, self.check_tabs_on_disk_task()])
+            },
+            Message::DiskMtimesCheck(stats) => {
+                let fs = self.workspace_fs();
+                let mut reloads = Vec::new();
+                for (path, mtime) in stats {
+                    let Some(tab) = self.tabs.iter().find(|tab| tab.path == path) else {
+                        continue;
+                    };
+                    if mtime.is_none() || mtime == tab.disk_mtime {
+                        continue;
+                    }
+                    if super::remote::tab_is_unsaved(tab) {
+                        continue;
+                    }
+                    reloads.push(Self::reload_tab_task(fs.clone(), path, false));
+                }
+                iced::Task::batch(reloads)
             },
             Message::DiskConflictResolved(path, choice) => {
                 let fs = self.workspace_fs();

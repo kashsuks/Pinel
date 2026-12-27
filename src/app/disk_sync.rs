@@ -104,6 +104,20 @@ pub async fn read_with_mtime(
     }
 }
 
+pub async fn stat_all(fs: SharedFs, paths: Vec<PathBuf>) -> Vec<(PathBuf, Option<SystemTime>)> {
+    tokio::task::spawn_blocking(move || {
+        paths
+            .into_iter()
+            .map(|path| {
+                let mtime = modified_or_none(fs.as_ref(), &path);
+                (path, mtime)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
 pub async fn ask_conflict(name: String) -> ConflictChoice {
     const OVERWRITE: &str = "Overwrite";
     const RELOAD: &str = "Reload";
@@ -211,6 +225,20 @@ mod tests {
 
         assert_eq!(text?, "hello");
         assert_eq!(mtime, modified_or_none(&LocalFs, &path));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_stat_all_missing_file_is_none() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let present = dir.path().join("a.txt");
+        std::fs::write(&present, "x")?;
+        let missing = dir.path().join("b.txt");
+
+        let stats = stat_all(crate::vfs::local(), vec![present.clone(), missing.clone()]).await;
+
+        assert!(stats[0].1.is_some());
+        assert_eq!(stats[1], (missing, None));
         Ok(())
     }
 }
