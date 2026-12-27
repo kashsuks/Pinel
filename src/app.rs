@@ -5,7 +5,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -136,6 +136,7 @@ pub struct Tab {
     pub kind: TabKind,
     pub autosave_requested_at: Option<Instant>,
     pub autosave_in_flight: bool,
+    pub plugin_edited: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -533,6 +534,7 @@ pub(crate) enum ScriptAction {
     Run(String),
     /// Handle a message (editor edits, opening a file).
     Send(Message),
+    SandboxedEdit(Message),
 }
 
 /// The editor message that puts `text` in place of the selection: a paste,
@@ -1057,10 +1059,14 @@ impl App {
             if let Some(error) = &load.error {
                 problems.push(error.clone());
             }
+            let trust = load.runtime.as_ref().map_or(
+                scripting::ScriptTrust::NONE,
+                scripting::ScriptRuntime::trust,
+            );
             for command in load.commands {
                 #[cfg(feature = "unstable-comet")]
                 self.push_developer_log(format!("startup lua command: {:?}", command));
-                if let Err(err) = self.apply_editor_command(command) {
+                if let Err(err) = self.apply_editor_command(command, trust) {
                     problems.push(format!("{label}: {err}"));
                 }
             }
@@ -1232,11 +1238,51 @@ impl App {
         }
     }
 
-    /// Queues `message` for the active editor, going through the same path
-    /// as typing so undo, autosave and LSP all see it.
-    fn send_to_editor(&mut self, message: EditorMessage) {
-        self.pending_script_actions
-            .push(ScriptAction::Send(Message::CodeEditorEvent(message)));
+    fn send_to_editor(&mut self, message: EditorMessage, trust: scripting::ScriptTrust) {
+        let message = Message::CodeEditorEvent(message);
+        self.pending_script_actions.push(if trust.fs {
+            ScriptAction::Send(message)
+        } else {
+            ScriptAction::SandboxedEdit(message)
+        });
+    }
+
+    /// `path` resolved inside the open folder, or an error naming `what`
+    /// Refuses paths outside the folder and anything under `.git/`, which
+    /// can make git run commands
+    fn workspace_path(&self, what: &str, path: &Path) -> Result<PathBuf, String> {
+        let root = self.file_tree.as_ref().map(|tree| tree.root.clone()).ok_or_else(|| {
+            format!("{what}: no folder is open and other files need the fs permission")
+        })?;
+        let outside = || {
+            format!(
+                "{what}: {} is outside the open folder (needs the fs permission)",
+                path.display()
+            )
+        };
+        let (Ok(root), Ok(real)) = (root.canonicalize(), path.canonicalize()) else {
+            return Err(outside());
+        };
+        let relative = real.strip_prefix(&root).map_err(|_| outside())?;
+        if relative.components().any(|c| c.as_os_str() == ".git") {
+            return Err(format!(
+                "{what}: {} is inside .git (needs the fs permission)",
+                path.display()
+            ));
+        }
+        Ok(real)
+    }
+
+    fn allow_sandboxed_edit(&mut self) -> Result<(), String> {
+        let idx = self.active_tab.ok_or("no file is open in the editor")?;
+        let path = self.tabs.get(idx).map(|tab| tab.path.clone()).unwrap_or_default();
+        if path != Path::new("untitled") {
+            self.workspace_path("edit", &path)?;
+        }
+        if let Some(tab) = self.tabs.get_mut(idx) {
+            tab.plugin_edited = true;
+        }
+        Ok(())
     }
 
     /// Gives the script runtime the active editor's text, cursor and
@@ -1358,6 +1404,13 @@ impl App {
                     // Straight to the handler, not `update`, so event handlers
                     // aren't re-entered; `update` raises events afterwards.
                     ScriptAction::Send(message) => self.update_message(message),
+                    ScriptAction::SandboxedEdit(message) => match self.allow_sandboxed_edit() {
+                        Ok(()) => self.update_message(message),
+                        Err(err) => {
+                            self.notification = Some(Notification::error(err));
+                            iced::Task::none()
+                        },
+                    },
                 });
             }
         }
@@ -1372,15 +1425,25 @@ impl App {
 
     /// Applies commands Lua queued since the last call, reporting problems.
     pub(super) fn apply_queued_script_commands(&mut self) {
-        let queued: Vec<(String, Vec<scripting::EditorCommand>)> = self
+        let queued: Vec<(
+            String,
+            scripting::ScriptTrust,
+            Vec<scripting::EditorCommand>,
+        )> = self
             .script_hosts
             .iter()
-            .map(|host| (host.label.clone(), host.runtime.take_commands()))
+            .map(|host| {
+                (
+                    host.label.clone(),
+                    host.runtime.trust(),
+                    host.runtime.take_commands(),
+                )
+            })
             .collect();
         let mut problems = Vec::new();
-        for (label, commands) in queued {
+        for (label, trust, commands) in queued {
             for command in commands {
-                if let Err(err) = self.apply_editor_command(command) {
+                if let Err(err) = self.apply_editor_command(command, trust) {
                     problems.push(format!("{label}: {err}"));
                 }
             }
@@ -1893,7 +1956,11 @@ impl App {
     /// Applies one command queued by `init.lua`. Returns a message for the
     /// user when the command can't be applied (unknown theme or colour name,
     /// invalid colour value); the editor state is left unchanged then.
-    pub fn apply_editor_command(&mut self, command: EditorCommand) -> Result<(), String> {
+    pub fn apply_editor_command(
+        &mut self,
+        command: EditorCommand,
+        trust: scripting::ScriptTrust,
+    ) -> Result<(), String> {
         match command {
             EditorCommand::UseBuiltinTheme(name) => {
                 crate::theme::check_builtin_theme_name(&name)?;
@@ -1936,18 +2003,18 @@ impl App {
             EditorCommand::InsertText { text, at } => {
                 self.require_active_editor()?;
                 if let Some((line, column)) = at {
-                    self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+                    self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1), trust);
                 }
-                self.send_to_editor(paste_or_delete(text));
+                self.send_to_editor(paste_or_delete(text), trust);
             },
             EditorCommand::ReplaceAllText(text) => {
                 self.require_active_editor()?;
-                self.send_to_editor(EditorMessage::SelectAll);
-                self.send_to_editor(paste_or_delete(text));
+                self.send_to_editor(EditorMessage::SelectAll, trust);
+                self.send_to_editor(paste_or_delete(text), trust);
             },
             EditorCommand::GotoPosition { line, column } => {
                 self.require_active_editor()?;
-                self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1));
+                self.send_to_editor(EditorMessage::GotoPosition(line - 1, column - 1), trust);
             },
             EditorCommand::Notify { message, level } => {
                 self.notification = Some(match level {
@@ -1965,23 +2032,17 @@ impl App {
                     (Some(root), true) => root.join(path),
                     _ => path,
                 };
-                if workspace_only {
-                    let root =
-                        root.ok_or("open: no folder is open; other files need the fs permission")?;
-
-                    path = match (root.canonicalize(), path.canonicalize()) {
-                        (Ok(root), Ok(real)) if real.starts_with(&root) => real,
-                        _ => {
-                            return Err(format!(
-                                "open: {} is outside the open folder (needs the fs permission)",
-                                path.display()
-                            ))
-                        },
-                    };
+                if workspace_only || !trust.fs {
+                    path = self.workspace_path("open", &path)?;
                 }
                 self.pending_script_actions.push(ScriptAction::Send(Message::FileClicked(path)));
             },
             EditorCommand::SetOption { name, value } => {
+                if !trust.user_config {
+                    return Err(format!(
+                        "pinel.opt.{name} can only be set from your own init.lua"
+                    ));
+                }
                 let file_value = match self.script_option_overrides.iter().find(|o| o.name == name)
                 {
                     Some(existing) => existing.file_value.clone(),

@@ -427,9 +427,7 @@ impl App {
             return iced::Task::none();
         }
 
-        // Nothing to write: drop the request so the autosave timer can stop.
-        // The next edit requests a new one.
-        if tab.path == Path::new("untitled") || !code_editor.is_modified() {
+        if tab.path == Path::new("untitled") || !code_editor.is_modified() || tab.plugin_edited {
             tab.autosave_requested_at = None;
             return iced::Task::none();
         }
@@ -1489,6 +1487,7 @@ impl App {
                     kind: tab_kind,
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    plugin_edited: false,
                 });
 
                 // Detach LSP from all existing tabs before switching to the new one
@@ -2346,6 +2345,7 @@ impl App {
                                     kind,
                                     autosave_requested_at: None,
                                     autosave_in_flight: false,
+                                    plugin_edited: false,
                                 });
                                 self.tabs.len() - 1
                             },
@@ -3488,6 +3488,7 @@ impl App {
                     },
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    plugin_edited: false,
                 });
                 self.active_tab = Some(self.tabs.len() - 1);
                 self.cursor_line = 1;
@@ -4514,6 +4515,7 @@ fn apply_save_as(tabs: &mut [Tab], id: TabId, path: &Path, saved_content: &str) 
         if code_editor.content() == saved_content {
             code_editor.mark_saved();
             code_editor.lsp_did_save();
+            tab.plugin_edited = false;
         } else {
             tab.autosave_requested_at = Some(Instant::now());
         }
@@ -4541,6 +4543,7 @@ fn mark_tab_saved(tabs: &mut [Tab], path: &Path, saved_content: &str) -> bool {
     code_editor.mark_saved();
     code_editor.lsp_did_save();
     tab.autosave_requested_at = None;
+    tab.plugin_edited = false;
     true
 }
 
@@ -4632,6 +4635,7 @@ mod tests {
             },
             autosave_requested_at: None,
             autosave_in_flight: false,
+            plugin_edited: false,
         }
     }
 

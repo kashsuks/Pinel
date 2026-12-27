@@ -176,11 +176,17 @@ permission prevents an enabled plugin from loading until it is approved.
 Plugin runtimes have no `os`, `io`, `require`, `dofile` or `loadfile`; Lua
 memory is limited to 32 MiB and each call has an instruction budget. Plugins
 still have the editor API and can read and edit buffers or execute editor
-commands. Permissions gate additional direct capabilities:
+commands. Plugins can read `pinel.opt` but only your own `init.lua` can set it.
+
+Without the `fs` permission, a plugin can only open and edit files inside the
+open folder (not under `.git/`), and its edits are never autosaved: they stay
+unsaved until you save the file yourself. It also can't run, bind or attach to
+a status item the `Save File`, `Save As` or `Go to Definition` commands.
+Permissions gate additional direct capabilities:
 
 | Permission | Additional API |
 | --- | --- |
-| `fs` | `pinel.fs.read`, `write`, `exists`, `list`; access to any file your account can access |
+| `fs` | `pinel.fs.read`, `write`, `exists`, `list`; access to any file your account can access; saving and opening files anywhere |
 | `shell` | `pinel.shell.run(program, args)`; programs run without shell interpretation, with a 10-second timeout |
 | `network` | Reserved; no network API is implemented |
 

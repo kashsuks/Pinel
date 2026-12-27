@@ -457,6 +457,7 @@ mod tests {
             },
             autosave_requested_at: None,
             autosave_in_flight: false,
+            plugin_edited: false,
         }
     }
 
