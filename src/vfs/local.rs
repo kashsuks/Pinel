@@ -3,6 +3,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use super::{sort_entries, DirEntry, Filesystem};
@@ -36,6 +37,10 @@ impl Filesystem for LocalFs {
 
     fn write_atomic(&self, path: &Path, contents: &[u8]) -> io::Result<()> {
         crate::fs_util::write_atomic(path, contents)
+    }
+
+    fn modified(&self, path: &Path) -> io::Result<Option<SystemTime>> {
+        fs::metadata(path)?.modified().map(Some)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {

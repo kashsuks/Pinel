@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod commands;
+pub(crate) mod disk_sync;
 mod lifecycle;
 mod remote;
 mod subscription;
@@ -136,6 +137,8 @@ pub struct Tab {
     pub kind: TabKind,
     pub autosave_requested_at: Option<Instant>,
     pub autosave_in_flight: bool,
+    pub disk_mtime: Option<std::time::SystemTime>,
+    pub disk_conflict: disk_sync::DiskConflict,
 }
 
 #[derive(Debug, Clone)]

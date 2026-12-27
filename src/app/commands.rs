@@ -57,6 +57,8 @@ impl App {
                     },
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    disk_mtime: None,
+                    disk_conflict: Default::default(),
                 });
                 self.active_tab = Some(self.tabs.len() - 1);
                 self.vim_refresh_cursor_style();

@@ -130,6 +130,8 @@ fn release_notes_tab(notes: &updater::ReleaseNotes) -> Tab {
         },
         autosave_requested_at: None,
         autosave_in_flight: false,
+        disk_mtime: None,
+        disk_conflict: Default::default(),
     }
 }
 

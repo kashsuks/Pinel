@@ -12,6 +12,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::SystemTime,
 };
 
 mod local;
@@ -62,6 +63,10 @@ pub trait Filesystem: std::fmt::Debug + Send + Sync {
 
     /// Whether anything exists at `path`.
     fn exists(&self, path: &Path) -> io::Result<bool>;
+
+    fn modified(&self, _path: &Path) -> io::Result<Option<SystemTime>> {
+        Ok(None)
+    }
 
     /// Whether this filesystem is on another machine.
     fn is_remote(&self) -> bool {

@@ -1,9 +1,12 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::SystemTime};
 
 use iced_code_editor::LspOverlayMessage;
 use iced_term::Event as TerminalEvent;
 
-use crate::app::TabId;
+use crate::app::{
+    disk_sync::{ConflictChoice, WriteError},
+    TabId,
+};
 
 /// This file is responsible for internal messages
 /// Used to send internal flags and data transfer to trigger
@@ -27,7 +30,7 @@ pub enum Message {
     CodeEditorContentChanged,
     FileClicked(PathBuf),
     /// A file finished loading: its text, or why it could not be read as text.
-    FileOpened(PathBuf, Result<String, String>),
+    FileOpened(PathBuf, Result<String, String>, Option<SystemTime>),
     /// Session restore opened all its tabs; carries the path that was active when the session was saved.
     SessionRestoreFinished(Option<PathBuf>),
     SensitiveFileOpenConfirm(bool),
@@ -90,7 +93,11 @@ pub enum Message {
     SaveCurrentFileAs(TabId, PathBuf),
     CurrentFileSavedAs(TabId, PathBuf, String),
     /// A manual save finished for the tab at this path; carries the content that was written.
-    FileSaved(PathBuf, String, Result<(), String>),
+    FileSaved(PathBuf, String, Result<Option<SystemTime>, WriteError>),
+    WindowFocused,
+    DiskMtimesCheck(Vec<(PathBuf, Option<SystemTime>)>),
+    DiskConflictResolved(PathBuf, ConflictChoice),
+    FileReloaded(PathBuf, Result<String, String>, Option<SystemTime>, bool),
 
     TabSelected(usize),
     TabClosed(usize),
@@ -238,7 +245,7 @@ pub enum Message {
     AutosaveTick,
     DiscordRpcTick,
     SessionSyncTick,
-    AutosaveFinished(PathBuf, String, Result<(), String>),
+    AutosaveFinished(PathBuf, String, Result<Option<SystemTime>, WriteError>),
 
     #[cfg(feature = "unstable-comet")]
     ToggleDeveloperPanel,

@@ -19,7 +19,7 @@ pub fn resizes() -> Subscription<Message> {
 /// This catches branch switches or filesystem changes when made outside Pinel
 pub fn focus_refresh() -> Subscription<Message> {
     iced::event::listen_with(|event, _status, _id| match event {
-        Event::Window(window::Event::Focused) => Some(Message::FileTreeRefresh),
+        Event::Window(window::Event::Focused) => Some(Message::WindowFocused),
         _ => None,
     })
 }
