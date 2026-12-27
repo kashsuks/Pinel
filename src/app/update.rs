@@ -379,24 +379,15 @@ impl App {
         iced::Task::perform(
             async move {
                 // media tabs never use the so skip reading them
-                let content = if Self::is_media_path(&path) {
-                    Ok(String::new())
+                let (content, mtime) = if Self::is_media_path(&path) {
+                    (Ok(String::new()), None)
                 } else {
-                    let read_path = path.clone();
-                    crate::vfs::blocking(fs, move |fs| fs.read_to_string(&read_path)).await
+                    disk_sync::read_with_mtime(fs, path.clone()).await
                 };
-                (path, content)
+                (path, content, mtime)
             },
-            |(path, content)| Message::FileOpened(path, content),
+            |(path, content, mtime)| Message::FileOpened(path, content, mtime),
         )
-    }
-
-    async fn write_on(
-        fs: crate::vfs::SharedFs,
-        path: PathBuf,
-        content: String,
-    ) -> Result<(), String> {
-        crate::vfs::blocking(fs, move |fs| fs.write_atomic(&path, content.as_bytes())).await
     }
 
     fn queue_autosave_for_active_tab(&mut self) {
@@ -429,7 +420,10 @@ impl App {
 
         // Nothing to write: drop the request so the autosave timer can stop.
         // The next edit requests a new one.
-        if tab.path == Path::new("untitled") || !code_editor.is_modified() {
+        if tab.path == Path::new("untitled")
+            || !code_editor.is_modified()
+            || tab.disk_conflict != disk_sync::DiskConflict::None
+        {
             tab.autosave_requested_at = None;
             return iced::Task::none();
         }
@@ -440,14 +434,48 @@ impl App {
         let saved_content = code_editor.content();
         let write_path = path.clone();
         let write_content = saved_content.clone();
+        let expected = tab.disk_mtime;
 
         iced::Task::perform(
             async move {
-                let result = Self::write_on(fs, write_path, write_content).await;
+                let result =
+                    disk_sync::write_guarded_on(fs, write_path, write_content, expected).await;
                 (path, saved_content, result)
             },
             |(path, saved_content, result)| Message::AutosaveFinished(path, saved_content, result),
         )
+    }
+
+    fn reload_tab_task(
+        fs: crate::vfs::SharedFs,
+        path: PathBuf,
+        discard_edits: bool,
+    ) -> iced::Task<Message> {
+        iced::Task::perform(
+            async move {
+                let (content, mtime) = disk_sync::read_with_mtime(fs, path.clone()).await;
+                (path, content, mtime)
+            },
+            move |(path, content, mtime)| {
+                Message::FileReloaded(path, content, mtime, discard_edits)
+            },
+        )
+    }
+
+    fn ask_disk_conflict(&mut self, path: &Path) -> iced::Task<Message> {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+            return iced::Task::none();
+        };
+        tab.autosave_in_flight = false;
+        tab.autosave_requested_at = None;
+        if tab.disk_conflict == disk_sync::DiskConflict::Asking {
+            return iced::Task::none();
+        }
+        tab.disk_conflict = disk_sync::DiskConflict::Asking;
+        let path = path.to_path_buf();
+        iced::Task::perform(disk_sync::ask_conflict(tab.name.clone()), move |choice| {
+            Message::DiskConflictResolved(path.clone(), choice)
+        })
     }
 
     /// Blurs the active editor so keys the palette's input doesn't consume
@@ -1348,7 +1376,7 @@ impl App {
 
                 self.open_workspace_path_task(path)
             },
-            Message::FileOpened(path, content) => {
+            Message::FileOpened(path, content, mtime) => {
                 if let Some(idx) = self.tabs.iter().position(|t| t.path == path) {
                     self.active_tab = Some(idx);
                     self.vim_refresh_cursor_style();
@@ -1489,6 +1517,8 @@ impl App {
                     kind: tab_kind,
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    disk_mtime: mtime,
+                    disk_conflict: Default::default(),
                 });
 
                 // Detach LSP from all existing tabs before switching to the new one
@@ -1986,6 +2016,14 @@ impl App {
             },
             Message::SaveFile => {
                 if let Some(idx) = self.active_tab {
+                    match self.tabs.get(idx).map(|tab| tab.disk_conflict) {
+                        Some(disk_sync::DiskConflict::Asking) => return iced::Task::none(),
+                        Some(disk_sync::DiskConflict::Deferred) => {
+                            let path = self.tabs[idx].path.clone();
+                            return self.ask_disk_conflict(&path);
+                        },
+                        _ => {},
+                    }
                     if let Some(tab) = self.tabs.get(idx) {
                         if let TabKind::Editor {
                             ref code_editor, ..
@@ -2007,11 +2045,17 @@ impl App {
                             }
                             let write_path = path.clone();
                             let write_content = content.clone();
+                            let expected = tab.disk_mtime;
                             let fs = self.workspace_fs();
                             return iced::Task::perform(
                                 async move {
-                                    let result =
-                                        Self::write_on(fs, write_path, write_content).await;
+                                    let result = disk_sync::write_guarded_on(
+                                        fs,
+                                        write_path,
+                                        write_content,
+                                        expected,
+                                    )
+                                    .await;
                                     (path, content, result)
                                 },
                                 |(path, content, result)| Message::FileSaved(path, content, result),
@@ -2021,6 +2065,80 @@ impl App {
                 }
                 self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                 iced::Task::none()
+            },
+            Message::DiskConflictResolved(path, choice) => {
+                let fs = self.workspace_fs();
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+                    return iced::Task::none();
+                };
+                match choice {
+                    disk_sync::ConflictChoice::Overwrite => {
+                        tab.disk_conflict = disk_sync::DiskConflict::None;
+                        let TabKind::Editor { code_editor, .. } = &tab.kind else {
+                            return iced::Task::none();
+                        };
+                        let content = code_editor.content();
+                        let write_content = content.clone();
+                        iced::Task::perform(
+                            async move {
+                                let write_path = path.clone();
+                                let result = disk_sync::write_guarded_on(
+                                    fs,
+                                    write_path,
+                                    write_content,
+                                    None,
+                                )
+                                .await;
+                                (path, content, result)
+                            },
+                            |(path, content, result)| Message::FileSaved(path, content, result),
+                        )
+                    },
+                    disk_sync::ConflictChoice::Reload => {
+                        tab.disk_conflict = disk_sync::DiskConflict::None;
+                        Self::reload_tab_task(fs, path, true)
+                    },
+                    disk_sync::ConflictChoice::KeepEditing => {
+                        tab.disk_conflict = disk_sync::DiskConflict::Deferred;
+                        tab.autosave_requested_at = None;
+                        self.notification = Some(Notification::error(format!(
+                            "{} changed on disk. Autosave is paused for it until you save.",
+                            tab.name
+                        )));
+                        iced::Task::none()
+                    },
+                }
+            },
+            Message::FileReloaded(path, content, mtime, discard_edits) => {
+                let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+                    return iced::Task::none();
+                };
+                let text = match content {
+                    Ok(text) => text,
+                    Err(err) => {
+                        self.notification = Some(Notification::error(format!(
+                            "Couldn't reload {}: {err}",
+                            tab.name
+                        )));
+                        return iced::Task::none();
+                    },
+                };
+                let TabKind::Editor {
+                    code_editor,
+                    buffer,
+                } = &mut tab.kind
+                else {
+                    return iced::Task::none();
+                };
+                if code_editor.is_modified() && !discard_edits {
+                    return iced::Task::none();
+                }
+                let task = code_editor.replace_content(&text);
+                buffer.set_text(&text);
+                code_editor.mark_saved();
+                tab.disk_mtime = mtime;
+                tab.autosave_requested_at = None;
+                task.map(Message::CodeEditorEvent)
             },
             Message::SaveCurrentFileAs(id, path) => {
                 let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
@@ -2038,7 +2156,9 @@ impl App {
                     },
                     move |(path, content, result)| match result {
                         Ok(()) => Message::CurrentFileSavedAs(id, path, content),
-                        Err(err) => Message::FileSaved(path, content, Err(err)),
+                        Err(err) => {
+                            Message::FileSaved(path, content, Err(disk_sync::WriteError::Io(err)))
+                        },
                     },
                 )
             },
@@ -2060,6 +2180,9 @@ impl App {
             },
             Message::FileSaved(path, saved_content, result) => {
                 match result {
+                    Err(disk_sync::WriteError::ChangedOnDisk) => {
+                        return self.ask_disk_conflict(&path);
+                    },
                     Err(e) => {
                         eprintln!("Failed to save {}: {}", path.display(), e);
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -2067,7 +2190,10 @@ impl App {
                             Some(Notification::error(format!("Couldn't save {name}: {e}")));
                         return self.after_remote_io_error();
                     },
-                    Ok(()) => {
+                    Ok(mtime) => {
+                        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+                            tab.disk_mtime = mtime;
+                        }
                         mark_tab_saved(&mut self.tabs, &path, &saved_content);
                         self.queue_event(
                             "buffer_save",
@@ -2346,6 +2472,8 @@ impl App {
                                     kind,
                                     autosave_requested_at: None,
                                     autosave_in_flight: false,
+                                    disk_mtime: None,
+                                    disk_conflict: Default::default(),
                                 });
                                 self.tabs.len() - 1
                             },
@@ -3488,6 +3616,8 @@ impl App {
                     },
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    disk_mtime: None,
+                    disk_conflict: Default::default(),
                 });
                 self.active_tab = Some(self.tabs.len() - 1);
                 self.cursor_line = 1;
@@ -3925,7 +4055,8 @@ impl App {
                 tab.autosave_in_flight = false;
 
                 match result {
-                    Ok(()) => {
+                    Ok(mtime) => {
+                        tab.disk_mtime = mtime;
                         if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
                             if code_editor.content() == saved_content {
                                 code_editor.mark_saved();
@@ -3935,6 +4066,10 @@ impl App {
                                 tab.autosave_requested_at = Some(Instant::now());
                             }
                         }
+                    },
+
+                    Err(disk_sync::WriteError::ChangedOnDisk) => {
+                        return self.ask_disk_conflict(&path);
                     },
 
                     Err(err) => {
@@ -4510,6 +4645,8 @@ fn apply_save_as(tabs: &mut [Tab], id: TabId, path: &Path, saved_content: &str) 
     tab.name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
     tab.autosave_in_flight = false;
     tab.autosave_requested_at = None;
+    tab.disk_mtime = None;
+    tab.disk_conflict = disk_sync::DiskConflict::None;
     if let TabKind::Editor { code_editor, .. } = &mut tab.kind {
         if code_editor.content() == saved_content {
             code_editor.mark_saved();
@@ -4632,6 +4769,8 @@ mod tests {
             },
             autosave_requested_at: None,
             autosave_in_flight: false,
+            disk_mtime: None,
+            disk_conflict: Default::default(),
         }
     }
 
