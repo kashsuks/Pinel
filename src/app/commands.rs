@@ -57,6 +57,7 @@ impl App {
                     },
                     autosave_requested_at: None,
                     autosave_in_flight: false,
+                    plugin_edited: false,
                     disk_mtime: None,
                     disk_conflict: Default::default(),
                 });

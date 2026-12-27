@@ -469,6 +469,21 @@ pub enum BindingOutcome {
     Ran,
 }
 
+/// What a script host is allowed to do, so the app can check the commands that it queues
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptTrust {
+    pub user_config: bool,
+    pub fs: bool,
+}
+
+impl ScriptTrust {
+    pub const NONE: ScriptTrust = ScriptTrust {
+        // should be a plugin without any perms
+        user_config: false,
+        fs: false,
+    };
+}
+
 /// The Lua runtime for the user's `init.lua`, kept for the whole session.
 ///
 /// The `pinel.*` API queues [`EditorCommand`]s, which the app takes with
@@ -487,6 +502,7 @@ pub struct ScriptRuntime {
     handlers: SharedHandlers,
     buffer: SharedBuffer,
     status: SharedStatus,
+    trust: ScriptTrust,
 }
 
 impl std::fmt::Debug for ScriptRuntime {
@@ -498,7 +514,13 @@ impl std::fmt::Debug for ScriptRuntime {
 impl ScriptRuntime {
     /// A fresh runtime with the `pinel` API installed.
     pub fn new() -> Result<Self, String> {
-        Self::with_lua(Lua::new(), true)
+        Self::with_lua(
+            Lua::new(),
+            ScriptTrust {
+                user_config: true,
+                fs: true,
+            },
+        )
     }
 
     /// A runtime for a third-party plugin: the `pinel` API on a
@@ -507,24 +529,29 @@ impl ScriptRuntime {
     /// grant.
     pub fn sandboxed(permissions: &[Permission]) -> Result<Self, String> {
         let lua = restricted_lua().map_err(|e| lua_error_message(&e))?;
-        let runtime = Self::with_lua(lua, permissions.contains(&Permission::Fs))?;
+        let trust = ScriptTrust {
+            user_config: false,
+            fs: permissions.contains(&Permission::Fs),
+        };
+        let runtime = Self::with_lua(lua, trust)?;
         install_permissions(&runtime.lua, permissions).map_err(|e| lua_error_message(&e))?;
         Ok(runtime)
     }
 
-    fn with_lua(lua: Lua, any_file: bool) -> Result<Self, String> {
+    fn with_lua(lua: Lua, trust: ScriptTrust) -> Result<Self, String> {
         let queue: CommandQueue = Arc::new(Mutex::new(Vec::new()));
         let options: OptionSnapshot = Arc::new(Mutex::new(Vec::new()));
         let keymap: SharedKeymap = Arc::new(Mutex::new(KeymapState::default()));
         let commands: SharedCommands = Arc::new(Mutex::new(Vec::new()));
         let handlers: SharedHandlers = Arc::new(Mutex::new(Vec::new()));
         let buffer: SharedBuffer = Arc::new(Mutex::new(None));
-        install_api(&lua, &queue, &options, &keymap, &commands, any_file)
+        install_api(&lua, &queue, &options, &keymap, &commands, trust)
             .map_err(|e| lua_error_message(&e))?;
         install_events(&lua, &handlers).map_err(|e| lua_error_message(&e))?;
-        install_buffer(&lua, &queue, &buffer, any_file).map_err(|e| lua_error_message(&e))?;
+        install_buffer(&lua, &queue, &buffer, trust.fs).map_err(|e| lua_error_message(&e))?;
         let status: SharedStatus = Arc::new(Mutex::new(StatusState::default()));
-        install_ui_extras(&lua, &queue, &status, &commands).map_err(|e| lua_error_message(&e))?;
+        install_ui_extras(&lua, &queue, &status, &commands, trust.fs)
+            .map_err(|e| lua_error_message(&e))?;
         Ok(Self {
             lua,
             queue,
@@ -534,7 +561,12 @@ impl ScriptRuntime {
             handlers,
             buffer,
             status,
+            trust,
         })
+    }
+
+    pub fn trust(&self) -> ScriptTrust {
+        self.trust
     }
 
     /// Status bar items scripts added, in the order they were added.
@@ -734,6 +766,7 @@ fn install_opt(
     pinel: &mlua::Table,
     queue: &CommandQueue,
     options: &OptionSnapshot,
+    user_config: bool,
 ) -> LuaResult<()> {
     let opt = lua.create_table()?;
     let meta = lua.create_table()?;
@@ -760,6 +793,15 @@ fn install_opt(
         "__newindex",
         lua.create_function(move |lua, (_, name, value): (mlua::Table, String, Value)| {
             let spec = lookup_option(lua, &name)?;
+            if !user_config {
+                return Err(located_error(
+                    lua,
+                    format!(
+                        "pinel.opt.{} can only be set from your own init.lua",
+                        spec.name
+                    ),
+                ));
+            }
             let value = match value {
                 Value::Boolean(b) => OptionValue::Bool(b),
                 Value::Integer(i) => OptionValue::Number(i as f64),
@@ -867,6 +909,7 @@ fn install_keymap(
     pinel: &mlua::Table,
     keymap: &SharedKeymap,
     commands: &SharedCommands,
+    any_file: bool,
 ) -> LuaResult<()> {
     let table = lua.create_table()?;
 
@@ -880,6 +923,7 @@ fn install_keymap(
                 Value::String(name) => {
                     let name = name.to_str()?.to_string();
                     check_command_name(lua, &name, &known)?;
+                    check_fs_command(lua, "keymap.set", &name, any_file)?;
                     BindingAction::Command(name)
                 },
                 Value::Function(function) => {
@@ -917,7 +961,17 @@ fn install_keymap(
     pinel.set("keymap", table)
 }
 
-const SAVE_COMMANDS: &[&str] = &["Save File", "Save As"];
+const FS_COMMANDS: &[&str] = &["Save File", "Save As", "Go to Definition"];
+
+fn check_fs_command(lua: &Lua, what: &str, name: &str, any_file: bool) -> LuaResult<()> {
+    if !any_file && FS_COMMANDS.contains(&name) {
+        return Err(located_error(
+            lua,
+            format!("{what}: \"{name}\" needs the fs permission"),
+        ));
+    }
+    Ok(())
+}
 
 /// Installs `pinel.commands.register(name, function, description?)` and
 /// `pinel.commands.run(name)`.
@@ -967,12 +1021,7 @@ fn install_commands(
         "run",
         lua.create_function(move |lua, name: String| {
             check_command_name(lua, &name, &known)?;
-            if !any_file && SAVE_COMMANDS.contains(&name.as_str()) {
-                return Err(located_error(
-                    lua,
-                    format!("commands.run: \"{name}\" needs the fs permission"),
-                ));
-            }
+            check_fs_command(lua, "commands.run", &name, any_file)?;
             queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1141,6 +1190,7 @@ fn install_ui_extras(
     queue: &CommandQueue,
     status: &SharedStatus,
     commands: &SharedCommands,
+    any_file: bool,
 ) -> LuaResult<()> {
     let pinel: mlua::Table = lua.globals().get("pinel")?;
     let ui: mlua::Table = pinel.get("ui")?;
@@ -1202,6 +1252,7 @@ fn install_ui_extras(
                 },
                 (Some(name), None) => {
                     check_command_name(lua, &name, &known)?;
+                    check_fs_command(lua, "status_item", &name, any_file)?;
                     Some(BindingAction::Command(name))
                 },
                 (None, Some(function)) => {
@@ -1287,12 +1338,12 @@ fn install_api(
     options: &OptionSnapshot,
     keymap: &SharedKeymap,
     commands: &SharedCommands,
-    any_file: bool,
+    trust: ScriptTrust,
 ) -> LuaResult<()> {
     let pinel = lua.create_table()?;
-    install_opt(lua, &pinel, queue, options)?;
-    install_keymap(lua, &pinel, keymap, commands)?;
-    install_commands(lua, &pinel, queue, commands, any_file)?;
+    install_opt(lua, &pinel, queue, options, trust.user_config)?;
+    install_keymap(lua, &pinel, keymap, commands, trust.fs)?;
+    install_commands(lua, &pinel, queue, commands, trust.fs)?;
     let theme = lua.create_table()?;
     let ui = lua.create_table()?;
 
@@ -1669,7 +1720,7 @@ mod tests {
     #[test]
     fn test_sandboxed_commands_run_save_needs_fs() -> Result<(), String> {
         let runtime = ScriptRuntime::sandboxed(&[])?;
-        for name in SAVE_COMMANDS {
+        for name in FS_COMMANDS {
             let err = runtime
                 .run(&format!("pinel.commands.run({name:?})"), "plugin.lua")
                 .err()
@@ -1682,6 +1733,60 @@ mod tests {
         runtime.run(r#"pinel.commands.run("Save File")"#, "plugin.lua")?;
         assert!(matches!(runtime.take_commands().as_slice(),
             [EditorCommand::RunCommand(name)] if name == "Save File"));
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_keymap_and_status_item_fs_commands_need_fs() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[])?;
+        for name in FS_COMMANDS {
+            for source in [
+                format!("pinel.keymap.set(\"ctrl+shift+9\", {name:?})"),
+                format!("pinel.ui.status_item({{ text = \"x\", command = {name:?} }})"),
+            ] {
+                let err = runtime.run(&source, "plugin.lua").err().unwrap_or_default();
+                assert!(err.contains("needs the fs permission"), "{err}");
+            }
+        }
+        assert!(runtime.user_keymap().bindings.is_empty());
+        assert!(runtime.status_items().is_empty());
+
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs])?;
+        runtime.run(
+            r#"pinel.keymap.set("ctrl+shift+9", "Save File")
+               pinel.ui.status_item({ text = "x", command = "Save File" })"#,
+            "plugin.lua",
+        )?;
+        assert_eq!(runtime.user_keymap().bindings.len(), 1);
+        assert_eq!(runtime.status_items().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_sandboxed_opt_is_read_only() -> Result<(), String> {
+        let runtime = ScriptRuntime::sandboxed(&[Permission::Fs, Permission::Shell])?;
+        runtime.set_options(vec![("autosave", OptionValue::Bool(false))]);
+        runtime.run("assert(pinel.opt.autosave == false)", "plugin.lua")?;
+        let err = runtime.run("pinel.opt.autosave = true", "plugin.lua").err().unwrap_or_default();
+        assert!(
+            err.contains("can only be set from your own init.lua"),
+            "{err}"
+        );
+        assert!(runtime.take_commands().is_empty());
+        runtime.run("assert(pinel.opt.autosave == false)", "plugin.lua")
+    }
+
+    #[test]
+    fn test_script_runtime_trust() -> Result<(), String> {
+        assert_eq!(
+            ScriptRuntime::new()?.trust(),
+            ScriptTrust {
+                user_config: true,
+                fs: true
+            }
+        );
+        assert_eq!(ScriptRuntime::sandboxed(&[])?.trust(), ScriptTrust::NONE);
+        assert!(ScriptRuntime::sandboxed(&[Permission::Fs])?.trust().fs);
         Ok(())
     }
 
