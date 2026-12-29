@@ -91,14 +91,33 @@ The easiest way to install on Linux is with the install script:
 ```bash
 curl -fsSL https://pinel.netlify.app/install.sh | sh
 ```
-The script automatically detects your architecture, downloads the correct binary and installs it to `~/.local/bin/pinel`.
+The script automatically detects your architecture, downloads the correct binary, checks it against the release's `SHA256SUMS`, installs it to `~/.local/bin/pinel` and adds Pinel to your app launcher.
+
+The Linux binaries need glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later) and nothing else; audio support is built in. On musl distros like Alpine, or older glibc, the script offers to build from source with Cargo instead.
+
+On Arch Linux, you can also install from the AUR; see [Package managers](#2-4-package-managers).
 
 Alternatively, grab the binary directly from the [latest release](https://github.com/kashsuks/Pinel/releases/latest):
 
 - **x86_64 (most desktops/servers):** `pinel-linux-x86_64`
 - **ARM64 (Raspberry Pi, ARM servers):** `pinel-linux-arm64`
 
-Once downloaded, run `chmod +x <path of the download>` and then `./<path of the download>` to make it executable and launch it.
+Once downloaded, run `chmod +x <path of the download>` and then `./<path of the download>` to make it executable and launch it. To verify the download, compare `sha256sum <path of the download>` with the matching line in `SHA256SUMS` from the same release.
+
+### Install script options
+
+```bash
+# Install a specific release
+curl -fsSL https://pinel.netlify.app/install.sh | PINEL_VERSION=v0.12.0 sh
+
+# Install somewhere other than ~/.local/bin
+curl -fsSL https://pinel.netlify.app/install.sh | PINEL_INSTALL_DIR="$HOME/bin" sh
+
+# Uninstall (removes the binary and launcher entry)
+curl -fsSL https://pinel.netlify.app/install.sh | sh -s -- --uninstall
+```
+
+`PINEL_NO_DESKTOP=1` skips the launcher entry, and `PINEL_BUILD_FROM_SOURCE=1` builds with Cargo without asking when no prebuilt binary fits your system. These work on macOS too.
 
 ## 2.4 Package managers
 
@@ -109,17 +128,23 @@ Pinel currently has support through the following package managers:
 brew install kashsuks/tap/pinel
 ```
 
-- [Crates.io](https://crates.io/crates/pinel) (needs Rust 1.88+)
+- [Crates.io](https://crates.io/crates/pinel) (needs Rust 1.88+; on Linux also a C compiler, `pkg-config` and the ALSA headers: `libasound2-dev` on Debian/Ubuntu, `alsa-lib-devel` on Fedora)
 ```bash
 cargo install pinel --locked
 ```
 
-- [Arch Linux User Repository](https://aur.archlinux.org/packages/pinel-bin) (x86_64 and ARM64)
+- [Arch Linux User Repository](https://aur.archlinux.org/packages/pinel-bin) (x86_64 and ARM64): [`pinel-bin`](https://aur.archlinux.org/packages/pinel-bin) is the prebuilt binary, [`pinel`](https://aur.archlinux.org/packages/pinel) builds from source
 ```bash
 # Prebuilt binary
-yay -S pinel-bin
+yay -S pinel-bin    # or: paru -S pinel-bin
 # Or build from source
 yay -S pinel
+```
+Without an AUR helper:
+```bash
+git clone https://aur.archlinux.org/pinel-bin.git
+cd pinel-bin
+makepkg -si
 ```
 
 ## 3. Internal API
