@@ -67,3 +67,8 @@ discord-rich-presence = "1.1.0"
 
 rustls-webpki = "0.103.13"
 trash = "5.2.9"
+
+# Smaller, faster release binaries at the cost of longer release builds.
+[profile.release]
+lto = "thin"
+codegen-units = 1
