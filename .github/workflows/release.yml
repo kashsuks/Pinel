@@ -197,6 +197,21 @@ jobs:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - name: Publish checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+          BINARY_NAME: ${{ needs.prepare-release.outputs.binary_name }}
+        run: |
+          # install.sh verifies downloads against this file.
+          mkdir assets
+          gh release download "$RELEASE_TAG" --dir assets --pattern "${BINARY_NAME}-*"
+          cd assets
+          sha256sum "${BINARY_NAME}"-* > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+
       - name: Publish complete release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
