@@ -101,7 +101,23 @@ fn run_gui(
         size: [window_width, window_height].into(),
         icon: Some(icon),
         exit_on_close_request: false,
+        platform_specific: platform_window_settings(),
         ..Default::default()
     })
     .run()
+}
+
+/// Matches the window to the `pinel.desktop` entry that install.sh creates,
+/// so launchers and docks group it under Pinel's icon.
+#[cfg(target_os = "linux")]
+fn platform_window_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific {
+        application_id: "pinel".to_owned(),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_window_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific::default()
 }

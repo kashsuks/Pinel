@@ -21,6 +21,29 @@ on:
       release_tag:
         required: true
         type: string
+      pkgrel:
+        required: false
+        type: string
+        default: "1"
+  # Republishes the AUR packages for an existing release, e.g. after its
+  # binaries were rebuilt (bump pkgrel so AUR users get the new files).
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to publish, e.g. v0.12.0
+        required: true
+        type: string
+      release_channel:
+        description: Release channel
+        required: true
+        type: choice
+        options: [stable, dev]
+        default: stable
+      pkgrel:
+        description: AUR pkgrel (bump it when republishing the same version)
+        required: true
+        type: string
+        default: "2"
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,13 +61,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve package metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_CHANNEL: ${{ inputs.release_channel }}
+          PKGREL: ${{ inputs.pkgrel }}
+          AUR_VERSION: ${{ inputs.aur_version }}
+          AUR_SOURCE_PKGNAME: ${{ inputs.aur_source_pkgname }}
+          AUR_BINARY_PKGNAME: ${{ inputs.aur_binary_pkgname }}
+          BINARY_NAME: ${{ inputs.binary_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            version="${RELEASE_TAG#v}"
+            AUR_VERSION="${version//-/_}"
+            if [ "$RELEASE_CHANNEL" = "dev" ]; then
+              AUR_SOURCE_PKGNAME="pinel-dev"
+              AUR_BINARY_PKGNAME="pinel-bin-dev"
+            else
+              AUR_SOURCE_PKGNAME="pinel"
+              AUR_BINARY_PKGNAME="pinel-bin"
+            fi
+            BINARY_NAME=$(sed -n 's/^name = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          fi
+          {
+            echo "release_tag=${RELEASE_TAG}"
+            echo "release_channel=${RELEASE_CHANNEL}"
+            echo "pkgrel=${PKGREL:-1}"
+            echo "aur_version=${AUR_VERSION}"
+            echo "aur_source_pkgname=${AUR_SOURCE_PKGNAME}"
+            echo "aur_binary_pkgname=${AUR_BINARY_PKGNAME}"
+            echo "binary_name=${BINARY_NAME}"
+          } >> "$GITHUB_OUTPUT"
+
       # Real checksums so makepkg verifies every download instead of trusting it.
       - name: Compute source checksums
         id: sums
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          BINARY_NAME: ${{ inputs.binary_name }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          BINARY_NAME: ${{ steps.meta.outputs.binary_name }}
         run: |
           set -euo pipefail
           sha() {
@@ -63,23 +122,23 @@ jobs:
         run: |
           cat > PKGBUILD << 'EOF'
           # Maintainer: kashyap <ksukshavasi@gmail.com>
-          pkgname=${{ inputs.aur_source_pkgname }}
-          pkgver=${{ inputs.aur_version }}
-          pkgrel=1
-          pkgdesc="(somewhat) fast text editor written in rust (${{ inputs.release_channel }} release)"
+          pkgname=${{ steps.meta.outputs.aur_source_pkgname }}
+          pkgver=${{ steps.meta.outputs.aur_version }}
+          pkgrel=${{ steps.meta.outputs.pkgrel }}
+          pkgdesc="(somewhat) fast text editor written in rust (${{ steps.meta.outputs.release_channel }} release)"
           arch=('x86_64' 'aarch64')
           url="https://github.com/kashsuks/Pinel"
           license=('GPL3')
-          depends=()
+          depends=('alsa-lib')
           makedepends=('rust' 'cargo')
           provides=('pinel')
           conflicts=('pinel' 'pinel-dev')
-          source=("$pkgname-$pkgver.tar.gz::https://github.com/kashsuks/Pinel/archive/refs/tags/${{ inputs.release_tag }}.tar.gz")
+          source=("$pkgname-$pkgver.tar.gz::https://github.com/kashsuks/Pinel/archive/refs/tags/${{ steps.meta.outputs.release_tag }}.tar.gz")
           sha256sums=('${{ steps.sums.outputs.source_tarball }}')
 
           build() {
               cd "$srcdir"/Pinel-*
-              release_version="${{ inputs.release_tag }}"
+              release_version="${{ steps.meta.outputs.release_tag }}"
               release_version="${release_version#v}"
               sed -i "0,/^version = /s/^version = .*/version = \"$release_version\"/" Cargo.toml
               cargo build --release
@@ -97,18 +156,18 @@ jobs:
         run: |
           cat > PKGBUILD << 'EOF'
           # Maintainer: kashyap <ksukshavasi@gmail.com>
-          pkgname=${{ inputs.aur_binary_pkgname }}
-          pkgver=${{ inputs.aur_version }}
-          pkgrel=1
-          pkgdesc="(somewhat) fast text editor written in rust (${{ inputs.release_channel }} binary release)"
+          pkgname=${{ steps.meta.outputs.aur_binary_pkgname }}
+          pkgver=${{ steps.meta.outputs.aur_version }}
+          pkgrel=${{ steps.meta.outputs.pkgrel }}
+          pkgdesc="(somewhat) fast text editor written in rust (${{ steps.meta.outputs.release_channel }} binary release)"
           arch=('x86_64' 'aarch64')
           url="https://github.com/kashsuks/Pinel"
           license=('GPL3')
           depends=()
           provides=('pinel')
           conflicts=('pinel' 'pinel-bin' 'pinel-dev' 'pinel-bin-dev')
-          source_x86_64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ inputs.release_tag }}/${{ inputs.binary_name }}-linux-x86_64")
-          source_aarch64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ inputs.release_tag }}/${{ inputs.binary_name }}-linux-arm64")
+          source_x86_64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ steps.meta.outputs.release_tag }}/${{ steps.meta.outputs.binary_name }}-linux-x86_64")
+          source_aarch64=("pinel-$pkgver::https://github.com/kashsuks/Pinel/releases/download/${{ steps.meta.outputs.release_tag }}/${{ steps.meta.outputs.binary_name }}-linux-arm64")
           sha256sums_x86_64=('${{ steps.sums.outputs.linux_x86_64 }}')
           sha256sums_aarch64=('${{ steps.sums.outputs.linux_arm64 }}')
 
@@ -120,9 +179,9 @@ jobs:
       - name: Publish to AUR
         uses: KSXGitHub/github-actions-deploy-aur@v2.7.0
         with:
-          pkgname: ${{ matrix.build_from_source && inputs.aur_source_pkgname || inputs.aur_binary_pkgname }}
+          pkgname: ${{ matrix.build_from_source && steps.meta.outputs.aur_source_pkgname || steps.meta.outputs.aur_binary_pkgname }}
           pkgbuild: ./PKGBUILD
           commit_username: kashyap
           commit_email: ksukshavasi@gmail.com
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          commit_message: Update to ${{ inputs.aur_version }} (${{ inputs.release_channel }})
+          commit_message: Update to ${{ steps.meta.outputs.aur_version }} (${{ steps.meta.outputs.release_channel }})

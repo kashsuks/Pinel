@@ -15,10 +15,10 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             asset_suffix: linux-x86_64
-            runner: ubuntu-latest
+            runner: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
             asset_suffix: linux-arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -38,9 +38,11 @@ jobs:
             libxrandr-dev \
             libxi-dev \
             libxinerama-dev \
-            libasound2-dev \
             libdbus-1-dev \
             libgtk-3-dev
+
+      - name: Build static alsa-lib
+        run: utils/build_static_alsa.sh "$RUNNER_TEMP/alsa-static"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -55,6 +57,8 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
         env:
+          ALSA_STATIC: "1"
+          PKG_CONFIG_PATH: ${{ runner.temp }}/alsa-static/lib/pkgconfig
           DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
 
       - name: Prepare asset
@@ -65,6 +69,23 @@ jobs:
             target/${{ matrix.target }}/release/${binary_name} \
             ${binary_name}-${{ matrix.asset_suffix }}
           echo "BINARY_NAME=${binary_name}" >> $GITHUB_ENV
+
+      - name: Check binary portability
+        run: utils/check_linux_binary.sh ${{ env.BINARY_NAME }}-${{ matrix.asset_suffix }}
+
+      - name: Smoke test in clean containers
+        shell: bash
+        run: |
+          # The oldest supported glibc (Ubuntu 22.04) and a minimal image with
+          # no desktop or audio libraries, so a missing library fails here.
+          for image in ubuntu:22.04 debian:bookworm-slim; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD/$(dirname "$BINARY"):/bin-under-test:ro" "$image" \
+              "/bin-under-test/$(basename "$BINARY")" --version
+            echo "::endgroup::"
+          done
+        env:
+          BINARY: ${{ env.BINARY_NAME }}-${{ matrix.asset_suffix }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
