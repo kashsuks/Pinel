@@ -184,4 +184,6 @@ jobs:
           commit_username: kashyap
           commit_email: ksukshavasi@gmail.com
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          # The action defaults to rsa,dsa,ecdsa,ed25519, and OpenSSH 10 rejects dsa.
+          ssh_keyscan_types: rsa,ecdsa,ed25519
           commit_message: Update to ${{ steps.meta.outputs.aur_version }} (${{ steps.meta.outputs.release_channel }})
