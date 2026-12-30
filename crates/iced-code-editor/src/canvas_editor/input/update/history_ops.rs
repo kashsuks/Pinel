@@ -16,7 +16,7 @@ impl CodeEditor {
 
         let mut cursor_pos = self.cursors.primary_position();
         if self.history.undo(&mut self.buffer, &mut cursor_pos) {
-            self.cursors.primary_mut().position = cursor_pos;
+            self.cursors.set_single(cursor_pos);
             self.clear_selection();
             // An undone command (especially a composite like "Replace All") may
             // touch lines anywhere in the document, so reset the highlight cache
@@ -40,7 +40,7 @@ impl CodeEditor {
 
         let mut cursor_pos = self.cursors.primary_position();
         if self.history.redo(&mut self.buffer, &mut cursor_pos) {
-            self.cursors.primary_mut().position = cursor_pos;
+            self.cursors.set_single(cursor_pos);
             self.clear_selection();
             // A redone command may touch lines anywhere; reset the highlight
             // cache entirely (see `handle_undo_msg`).
@@ -250,5 +250,28 @@ mod tests {
 
         let _ = editor.update(&Message::Undo);
         assert_eq!(editor.buffer.line(0), "");
+    }
+
+    #[test]
+    fn test_handle_undo_msg_multi_cursor_collapses_to_single() {
+        let mut editor = CodeEditor::new("aaaa\nbb\ncc", "py");
+        editor.request_focus();
+        editor.has_canvas_focus = true;
+        editor.focus_locked = false;
+
+        editor.cursors.set_single((0, 4));
+        editor.cursors.add_cursor((1, 2));
+
+        for ch in ['x', 'y', 'z'] {
+            let _ = editor.update(&Message::CharacterInput(ch));
+        }
+
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.content(), "aaaa\nbb\ncc");
+        assert_eq!(editor.cursors.len(), 1);
+
+        let _ = editor.update(&Message::CharacterInput('q'));
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.content(), "aaaa\nbb\ncc");
     }
 }

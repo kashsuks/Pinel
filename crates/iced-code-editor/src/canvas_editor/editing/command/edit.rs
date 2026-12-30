@@ -68,6 +68,8 @@ impl InsertCharCommand {
 
 impl Command for InsertCharCommand {
     fn execute(&mut self, buffer: &mut TextBuffer, cursor: &mut (usize, usize)) {
+        self.col = self.col.min(buffer.line_len(self.line));
+        self.cursor_after = (self.line, self.col + 1);
         buffer.insert_char(self.line, self.col, self.ch);
         *cursor = self.cursor_after;
     }
@@ -536,6 +538,21 @@ mod tests {
         cmd.undo(&mut buffer, &mut cursor);
         assert_eq!(buffer.line(0), "hello");
         assert_eq!(cursor, (0, 5));
+    }
+
+    #[test]
+    fn test_insert_char_command_undo_past_line_end() {
+        let mut buffer = TextBuffer::new("bb\ncc");
+        let mut cursor = (0, 5);
+        let mut cmd = InsertCharCommand::new(0, 5, 'q', cursor);
+
+        cmd.execute(&mut buffer, &mut cursor);
+        assert_eq!(buffer.line(0), "bbq");
+        assert_eq!(cursor, (0, 3));
+
+        cmd.undo(&mut buffer, &mut cursor);
+        assert_eq!(buffer.line(0), "bb");
+        assert_eq!(buffer.line(1), "cc");
     }
 
     #[test]
