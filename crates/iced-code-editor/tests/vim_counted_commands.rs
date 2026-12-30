@@ -73,6 +73,6 @@ fn vim_counted_dd_and_cc_apply_to_requested_lines() {
     let mut changed =
         CodeEditor::new("one\ntwo\nthree\nfour\nfive\nsix\nseven", "txt").with_vim_enabled(true);
     vim_keys(&mut changed, "5cc");
-    assert_eq!(changed.content(), "six\nseven");
+    assert_eq!(changed.content(), "\nsix\nseven");
     assert_eq!(changed.vim_mode(), Some(VimMode::Insert));
 }

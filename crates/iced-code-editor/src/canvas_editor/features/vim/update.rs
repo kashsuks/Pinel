@@ -160,6 +160,22 @@ impl CodeEditor {
             );
         }
 
+        // Vim treats `cw` on a non-blank character as `ce`, so the change stops
+        // at the end of the word instead of at the start of the next one.
+        let motion = if operator == VimOperator::Change
+            && motion == VimMotion::WordForward
+            && self
+                .buffer
+                .line(start.0)
+                .chars()
+                .nth(start.1)
+                .is_some_and(|ch| !ch.is_whitespace())
+        {
+            VimMotion::WordEnd
+        } else {
+            motion
+        };
+
         let target = self.vim_motion_target(start, motion, count, explicit_count);
         let (range_start, range_end) = match motion {
             VimMotion::Right => (
@@ -182,7 +198,9 @@ impl CodeEditor {
                 (start.min(end), start.max(end))
             },
             VimMotion::WordForward => {
-                let end = if target > start {
+                // A `w` motion used with an operator never crosses a line break:
+                // when the target is on a later line, stop at the end of this line.
+                let end = if target > start && target.0 == start.0 {
                     target
                 } else {
                     (start.0, self.buffer.line_len(start.0))
@@ -253,7 +271,10 @@ impl CodeEditor {
             text.push('\n');
         }
 
-        let (start, end) = if end_line < last_line {
+        let (start, end) = if operator == VimOperator::Change {
+            // Keep the line break so Insert mode starts on an empty line, as in Vim.
+            ((start_line, 0), (end_line, self.buffer.line_len(end_line)))
+        } else if end_line < last_line {
             ((start_line, 0), (end_line + 1, 0))
         } else if start_line > 0 {
             (
@@ -792,7 +813,7 @@ mod tests {
         let mut changed = CodeEditor::new("one\ntwo\nthree", "txt").with_vim_enabled(true);
         changed.cursors.set_single((1, 1));
         vim_keys(&mut changed, "cc");
-        assert_eq!(changed.content(), "one\nthree");
+        assert_eq!(changed.content(), "one\n\nthree");
         assert_eq!(changed.vim_state.register.text, "two\n");
         assert_eq!(changed.vim_mode(), Some(VimMode::Insert));
 
@@ -916,7 +937,7 @@ mod tests {
         let _ = editor.update(&Message::CharacterInput('X'));
         let _ = editor.update(&Message::CharacterInput('Y'));
         vim_keys(&mut editor, "\u{1b}");
-        assert_eq!(editor.content(), "XYtwo three");
+        assert_eq!(editor.content(), "XY two three");
         assert_eq!(editor.history.undo_count(), 1);
 
         vim_keys(&mut editor, "u");
@@ -924,7 +945,7 @@ mod tests {
         assert_eq!(editor.history.redo_count(), 1);
 
         vim_keys(&mut editor, "\u{12}");
-        assert_eq!(editor.content(), "XYtwo three");
+        assert_eq!(editor.content(), "XY two three");
         assert_eq!(editor.history.undo_count(), 1);
 
         let mut opened = CodeEditor::new("one", "txt").with_vim_enabled(true);
