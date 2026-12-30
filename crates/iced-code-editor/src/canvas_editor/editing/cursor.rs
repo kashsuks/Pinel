@@ -290,7 +290,7 @@ impl CodeEditor {
             }
             while index < chars.len() && vim_char_class(chars[index].1) == VimCharClass::Space {
                 // A synthetic line break at column 0 marks an empty line.
-                if chars[index].1 == '\n' && chars[index].0 .1 == 0 {
+                if chars[index].1 == '\n' && chars[index].0.1 == 0 {
                     break;
                 }
                 index += 1;
