@@ -19,10 +19,10 @@ fn test_handle_paste_msg_keeps_lone_cr() {
 
 #[test]
 fn test_handle_paste_msg_splits_crlf_per_cursor() {
-    let mut editor = CodeEditor::new("\n", "py");
+    let mut editor = CodeEditor::new("a\nb", "py");
     let _ = editor.update(&Message::AddCursorBelow);
     let _ = editor.update(&Message::Paste("x\r\ny".to_string()));
-    assert_eq!(editor.content(), "x\ny");
+    assert_eq!(editor.content(), "xa\nyb");
 }
 
 #[test]

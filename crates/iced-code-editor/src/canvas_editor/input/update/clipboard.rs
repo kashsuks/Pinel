@@ -91,3 +91,25 @@ impl CodeEditor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::normalize_newlines;
+
+    #[test]
+    fn test_normalize_newlines_converts_crlf() {
+        assert_eq!(normalize_newlines("a\r\nb\r\n"), "a\nb\n");
+    }
+
+    #[test]
+    fn test_normalize_newlines_keeps_lone_cr() {
+        assert_eq!(normalize_newlines("a\rb\r\nc"), "a\rb\nc");
+    }
+
+    #[test]
+    fn test_normalize_newlines_borrows_without_crlf() {
+        assert!(matches!(normalize_newlines("a\nb\rc"), Cow::Borrowed(_)));
+    }
+}
