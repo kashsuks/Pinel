@@ -95,6 +95,10 @@ impl CodeEditor {
             return Task::none();
         }
 
+        if matches!(text, "\r" | "\n" | "\r\n") {
+            return self.handle_enter();
+        }
+
         self.ensure_grouping_started();
 
         let text = super::clipboard::normalize_newlines(text);
