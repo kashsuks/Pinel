@@ -162,21 +162,28 @@ impl CodeEditor {
 
         // Vim treats `cw` on a non-blank character as `ce`, so the change stops
         // at the end of the word instead of at the start of the next one.
-        let motion = if operator == VimOperator::Change
+        let change_word = operator == VimOperator::Change
             && motion == VimMotion::WordForward
             && self
                 .buffer
                 .line(start.0)
                 .chars()
                 .nth(start.1)
-                .is_some_and(|ch| !ch.is_whitespace())
-        {
-            VimMotion::WordEnd
-        } else {
-            motion
-        };
+                .is_some_and(|ch| !ch.is_whitespace());
+        let motion = if change_word { VimMotion::WordEnd } else { motion };
 
-        let target = self.vim_motion_target(start, motion, count, explicit_count);
+        let target = if change_word && self.vim_at_word_end(start) {
+            // Already on the last character of a word: that character is the
+            // first end, so the remaining `count - 1` ends are found from here.
+            let remaining = count.max(1) - 1;
+            if remaining == 0 {
+                start
+            } else {
+                self.vim_motion_target(start, motion, remaining, explicit_count)
+            }
+        } else {
+            self.vim_motion_target(start, motion, count, explicit_count)
+        };
         let (range_start, range_end) = match motion {
             VimMotion::Right => (
                 start,
@@ -198,12 +205,18 @@ impl CodeEditor {
                 (start.min(end), start.max(end))
             },
             VimMotion::WordForward => {
-                // A `w` motion used with an operator never crosses a line break:
-                // when the target is on a later line, stop at the end of this line.
-                let end = if target > start && target.0 == start.0 {
+                // A `w` motion used with an operator stops at the end of the line
+                // on which its last step starts, rather than crossing a line break.
+                // Earlier steps of a counted motion may cross lines freely.
+                let last_step_start = if count.max(1) > 1 {
+                    self.vim_motion_target(start, motion, count.max(1) - 1, explicit_count)
+                } else {
+                    start
+                };
+                let end = if target > last_step_start && target.0 == last_step_start.0 {
                     target
                 } else {
-                    (start.0, self.buffer.line_len(start.0))
+                    (last_step_start.0, self.buffer.line_len(last_step_start.0))
                 };
                 (start.min(end), start.max(end))
             },
