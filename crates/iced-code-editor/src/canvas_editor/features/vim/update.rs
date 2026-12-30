@@ -160,7 +160,37 @@ impl CodeEditor {
             );
         }
 
-        let target = self.vim_motion_target(start, motion, count, explicit_count);
+        // Vim treats `cw` on a non-blank character as `ce`, so the change stops
+        // at the end of the word instead of at the start of the next one.
+        let change_word = operator == VimOperator::Change
+            && motion == VimMotion::WordForward
+            && self
+                .buffer
+                .line(start.0)
+                .chars()
+                .nth(start.1)
+                .is_some_and(|ch| !ch.is_whitespace());
+        let motion = if change_word {
+            VimMotion::WordEnd
+        } else {
+            motion
+        };
+
+        let target = if motion == VimMotion::WordForward {
+            // Resolved below by `vim_operator_word_forward_end`.
+            start
+        } else if change_word && self.vim_at_word_end(start) {
+            // Already on the last character of a word: that character is the
+            // first end, so the remaining `count - 1` ends are found from here.
+            let remaining = count.max(1) - 1;
+            if remaining == 0 {
+                start
+            } else {
+                self.vim_motion_target(start, motion, remaining, explicit_count)
+            }
+        } else {
+            self.vim_motion_target(start, motion, count, explicit_count)
+        };
         let (range_start, range_end) = match motion {
             VimMotion::Right => (
                 start,
@@ -182,11 +212,20 @@ impl CodeEditor {
                 (start.min(end), start.max(end))
             },
             VimMotion::WordForward => {
-                let end = if target > start {
-                    target
-                } else {
-                    (start.0, self.buffer.line_len(start.0))
-                };
+                let end = self.vim_operator_word_forward_end(start, count);
+                if end == start && self.buffer.line_len(start.0) == 0 {
+                    // On an empty line Vim's `dw` removes the line, and `cw`
+                    // enters Insert mode without changing anything.
+                    return match operator {
+                        VimOperator::Delete => {
+                            self.handle_vim_line_operator(operator, start.0, start.0, false)
+                        },
+                        VimOperator::Change => {
+                            self.handle_vim_character_operator(operator, start, end, false)
+                        },
+                        VimOperator::Yank => Task::none(),
+                    };
+                }
                 (start.min(end), start.max(end))
             },
             VimMotion::WordBackward | VimMotion::LineStart | VimMotion::FirstNonBlank => {
@@ -228,7 +267,12 @@ impl CodeEditor {
         from_visual: bool,
     ) -> Task<Message> {
         if start == end {
-            return Task::none();
+            if operator != VimOperator::Change {
+                return Task::none();
+            }
+            // Nothing to change: keep the register and just enter Insert mode.
+            let register = self.vim_state.register.clone();
+            return self.apply_vim_operator(operator, start, end, register, from_visual);
         }
         let register = VimRegister {
             text: self.extract_text_range(start, end),
@@ -253,7 +297,10 @@ impl CodeEditor {
             text.push('\n');
         }
 
-        let (start, end) = if end_line < last_line {
+        let (start, end) = if operator == VimOperator::Change {
+            // Keep the line break so Insert mode starts on an empty line, as in Vim.
+            ((start_line, 0), (end_line, self.buffer.line_len(end_line)))
+        } else if end_line < last_line {
             ((start_line, 0), (end_line + 1, 0))
         } else if start_line > 0 {
             (
@@ -300,6 +347,18 @@ impl CodeEditor {
         self.end_grouping_if_active();
         if operator == VimOperator::Change {
             self.ensure_grouping_started();
+        }
+
+        if start == end {
+            // An empty range changes nothing, so it gets no undo step.
+            self.cursors.set_single(self.vim_normal_position(start));
+            if operator == VimOperator::Change {
+                self.vim_state.enter_insert_mode();
+            } else {
+                self.vim_state.enter_clean_normal_mode();
+            }
+            self.finish_navigation_operation();
+            return self.scroll_to_cursor();
         }
 
         self.pre_edit_line = start.0.min(end.0);
@@ -792,7 +851,7 @@ mod tests {
         let mut changed = CodeEditor::new("one\ntwo\nthree", "txt").with_vim_enabled(true);
         changed.cursors.set_single((1, 1));
         vim_keys(&mut changed, "cc");
-        assert_eq!(changed.content(), "one\nthree");
+        assert_eq!(changed.content(), "one\n\nthree");
         assert_eq!(changed.vim_state.register.text, "two\n");
         assert_eq!(changed.vim_mode(), Some(VimMode::Insert));
 
@@ -916,7 +975,7 @@ mod tests {
         let _ = editor.update(&Message::CharacterInput('X'));
         let _ = editor.update(&Message::CharacterInput('Y'));
         vim_keys(&mut editor, "\u{1b}");
-        assert_eq!(editor.content(), "XYtwo three");
+        assert_eq!(editor.content(), "XY two three");
         assert_eq!(editor.history.undo_count(), 1);
 
         vim_keys(&mut editor, "u");
@@ -924,7 +983,7 @@ mod tests {
         assert_eq!(editor.history.redo_count(), 1);
 
         vim_keys(&mut editor, "\u{12}");
-        assert_eq!(editor.content(), "XYtwo three");
+        assert_eq!(editor.content(), "XY two three");
         assert_eq!(editor.history.undo_count(), 1);
 
         let mut opened = CodeEditor::new("one", "txt").with_vim_enabled(true);

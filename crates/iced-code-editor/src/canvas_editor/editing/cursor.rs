@@ -84,7 +84,44 @@ fn compute_next_position(
     }
 }
 
+/// Character class used by Vim word motions: whitespace, word characters
+/// (alphanumeric or `_`), and everything else as punctuation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VimCharClass {
+    Space,
+    Word,
+    Punctuation,
+}
+
+/// Classifies a character for Vim word motions.
+fn vim_char_class(ch: char) -> VimCharClass {
+    if ch.is_whitespace() {
+        VimCharClass::Space
+    } else if ch.is_alphanumeric() || ch == '_' {
+        VimCharClass::Word
+    } else {
+        VimCharClass::Punctuation
+    }
+}
+
 impl CodeEditor {
+    /// Returns `true` when `position` holds a non-blank character that is the
+    /// last character of its Vim word, so the next character belongs to a
+    /// different class (or the line ends there).
+    pub(crate) fn vim_at_word_end(&self, position: (usize, usize)) -> bool {
+        let line = self.buffer.line(position.0);
+        let Some(current) = line.chars().nth(position.1) else {
+            return false;
+        };
+        if current.is_whitespace() {
+            return false;
+        }
+        match line.chars().nth(position.1.saturating_add(1)) {
+            Some(next) => vim_char_class(next) != vim_char_class(current),
+            None => true,
+        }
+    }
+
     /// Clamps a logical position to a character on which Normal/Visual mode can
     /// land. Non-empty lines use their final character as the maximum column;
     /// empty lines retain column zero.
@@ -235,6 +272,67 @@ impl CodeEditor {
         chars
     }
 
+    /// Returns the index in `chars` of the next word start after `start`, or
+    /// `chars.len()` when no later word exists. An empty line counts as a word
+    /// in Vim, so the scan stops on it.
+    fn vim_word_forward_index(chars: &[((usize, usize), char)], start: (usize, usize)) -> usize {
+        let mut index = chars.partition_point(|(position, _)| *position < start);
+        if index < chars.len() && chars[index].0 == start {
+            let current_class = vim_char_class(chars[index].1);
+            if current_class != VimCharClass::Space {
+                while index < chars.len() && vim_char_class(chars[index].1) == current_class {
+                    index += 1;
+                }
+            } else {
+                // Step past the blank under the cursor, which may itself be the
+                // synthetic line break of an empty line.
+                index += 1;
+            }
+            while index < chars.len() && vim_char_class(chars[index].1) == VimCharClass::Space {
+                // A synthetic line break at column 0 marks an empty line.
+                if chars[index].1 == '\n' && chars[index].0.1 == 0 {
+                    break;
+                }
+                index += 1;
+            }
+        }
+        index
+    }
+
+    /// Resolves the exclusive end of an operator applied over `count` `w`
+    /// motions. Earlier steps may cross line breaks; the last step stops at the
+    /// end of the line it starts on, as in Vim.
+    pub(crate) fn vim_operator_word_forward_end(
+        &self,
+        start: (usize, usize),
+        count: usize,
+    ) -> (usize, usize) {
+        let chars = self.vim_char_index();
+        let mut last_step_start = self.vim_normal_position(start);
+        if chars.is_empty() {
+            return last_step_start;
+        }
+        for _ in 1..count.max(1) {
+            last_step_start = self.vim_normal_position(Self::vim_word_motion(
+                &chars,
+                last_step_start,
+                VimMotion::WordForward,
+            ));
+        }
+        let index = Self::vim_word_forward_index(&chars, last_step_start);
+        match chars.get(index) {
+            Some(&(target, _)) if target.0 == last_step_start.0 && target > last_step_start => {
+                target
+            },
+            // A counted motion that ends on an empty line continues into the
+            // next line, as Vim does, so the operator covers that line break.
+            Some(&(target, _)) if count > 1 && self.buffer.line_len(last_step_start.0) == 0 => {
+                target
+            },
+            _ => (last_step_start.0, self.buffer.line_len(last_step_start.0)),
+        }
+    }
+
     /// Resolves a single word-wise Vim motion (`w`/`b`/`e`) against a
     /// prebuilt character index (see [`Self::vim_char_index`]).
     fn vim_word_motion(
@@ -242,23 +340,6 @@ impl CodeEditor {
         start: (usize, usize),
         motion: VimMotion,
     ) -> (usize, usize) {
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum Class {
-            Space,
-            Word,
-            Punctuation,
-        }
-
-        fn class(ch: char) -> Class {
-            if ch.is_whitespace() {
-                Class::Space
-            } else if ch.is_alphanumeric() || ch == '_' {
-                Class::Word
-            } else {
-                Class::Punctuation
-            }
-        }
-
         if chars.is_empty() {
             return (0, 0);
         }
@@ -268,31 +349,15 @@ impl CodeEditor {
 
         match motion {
             VimMotion::WordForward => {
-                let mut index = insertion;
-                if exact {
-                    let current_class = class(chars[index].1);
-                    if current_class == Class::Space {
-                        while index < chars.len() && class(chars[index].1) == Class::Space {
-                            index += 1;
-                        }
-                    } else {
-                        while index < chars.len() && class(chars[index].1) == current_class {
-                            index += 1;
-                        }
-                        while index < chars.len() && class(chars[index].1) == Class::Space {
-                            index += 1;
-                        }
-                    }
-                }
-                chars[index.min(chars.len() - 1)].0
+                chars[Self::vim_word_forward_index(chars, start).min(chars.len() - 1)].0
             },
             VimMotion::WordBackward => {
                 let mut index = insertion.saturating_sub(1);
-                while index > 0 && class(chars[index].1) == Class::Space {
+                while index > 0 && vim_char_class(chars[index].1) == VimCharClass::Space {
                     index -= 1;
                 }
-                let target_class = class(chars[index].1);
-                while index > 0 && class(chars[index - 1].1) == target_class {
+                let target_class = vim_char_class(chars[index].1);
+                while index > 0 && vim_char_class(chars[index - 1].1) == target_class {
                     index -= 1;
                 }
                 chars[index].0
@@ -300,12 +365,13 @@ impl CodeEditor {
             VimMotion::WordEnd => {
                 let mut index = insertion.min(chars.len() - 1);
                 if exact {
-                    let current_class = class(chars[index].1);
-                    if current_class != Class::Space
+                    let current_class = vim_char_class(chars[index].1);
+                    if current_class != VimCharClass::Space
                         && index + 1 < chars.len()
-                        && class(chars[index + 1].1) == current_class
+                        && vim_char_class(chars[index + 1].1) == current_class
                     {
-                        while index + 1 < chars.len() && class(chars[index + 1].1) == current_class
+                        while index + 1 < chars.len()
+                            && vim_char_class(chars[index + 1].1) == current_class
                         {
                             index += 1;
                         }
@@ -313,11 +379,14 @@ impl CodeEditor {
                     }
                     index = (index + 1).min(chars.len() - 1);
                 }
-                while index + 1 < chars.len() && class(chars[index].1) == Class::Space {
+                while index + 1 < chars.len()
+                    && vim_char_class(chars[index].1) == VimCharClass::Space
+                {
                     index += 1;
                 }
-                let target_class = class(chars[index].1);
-                while index + 1 < chars.len() && class(chars[index + 1].1) == target_class {
+                let target_class = vim_char_class(chars[index].1);
+                while index + 1 < chars.len() && vim_char_class(chars[index + 1].1) == target_class
+                {
                     index += 1;
                 }
                 chars[index].0
