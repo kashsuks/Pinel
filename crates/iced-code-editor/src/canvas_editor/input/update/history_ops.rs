@@ -36,6 +36,8 @@ impl CodeEditor {
     ///
     /// A `Task<Message>` that scrolls to cursor if redo succeeded
     pub(crate) fn handle_redo_msg(&mut self) -> Task<Message> {
+        self.end_grouping_if_active();
+
         let mut cursor_pos = self.cursors.primary_position();
         if self.history.redo(&mut self.buffer, &mut cursor_pos) {
             self.cursors.primary_mut().position = cursor_pos;
@@ -221,5 +223,32 @@ mod tests {
 
         let _ = editor.update(&Message::Redo);
         assert_eq!(editor.buffer.line(0), "abcd");
+    }
+
+    #[test]
+    fn test_handle_redo_msg_after_typing_discards_stale_redo() {
+        let mut editor = CodeEditor::new("", "py");
+        editor.request_focus();
+        editor.has_canvas_focus = true;
+        editor.focus_locked = false;
+
+        let _ = editor.update(&Message::CharacterInput('a'));
+        let _ = editor.update(&Message::CharacterInput('b'));
+        let _ = editor.update(&Message::CharacterInput('c'));
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.buffer.line(0), "");
+
+        let _ = editor.update(&Message::CharacterInput('x'));
+        let _ = editor.update(&Message::Redo);
+        assert_eq!(editor.buffer.line(0), "x");
+
+        let _ = editor.update(&Message::CharacterInput('y'));
+        assert_eq!(editor.buffer.line(0), "xy");
+
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.buffer.line(0), "x");
+
+        let _ = editor.update(&Message::Undo);
+        assert_eq!(editor.buffer.line(0), "");
     }
 }
