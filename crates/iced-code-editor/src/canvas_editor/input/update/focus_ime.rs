@@ -97,7 +97,8 @@ impl CodeEditor {
 
         self.ensure_grouping_started();
 
-        self.paste_text(text);
+        let text = super::clipboard::normalize_newlines(text);
+        self.paste_text(&text);
         self.finish_edit_operation();
         self.scroll_to_cursor()
     }

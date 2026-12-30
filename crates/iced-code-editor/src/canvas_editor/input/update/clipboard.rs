@@ -4,6 +4,15 @@ use iced::Task;
 
 use crate::canvas_editor::{CodeEditor, Message};
 
+/// Converts CRLF and lone CR line endings to LF.
+///
+/// Text pasted from Windows applications or committed by an IME can carry
+/// `\r`, which would otherwise be inserted into the buffer as a literal
+/// character and shift columns.
+pub(crate) fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 impl CodeEditor {
     /// Cuts all selected ranges to the clipboard as a single undoable edit.
     pub(crate) fn handle_cut_msg(&mut self) -> Task<Message> {
@@ -62,11 +71,12 @@ impl CodeEditor {
             // multi-cursor path's per-cursor commands (and any selection
             // deletions it performs first) into one composite, so a single
             // undo restores every cursor's paste instead of just the last.
+            let text = normalize_newlines(text);
             let multi = self.cursors.len() > 1;
             if multi {
                 self.ensure_grouping_started();
             }
-            self.paste_text(text);
+            self.paste_text(&text);
             if multi {
                 self.end_grouping_if_active();
             }
