@@ -170,9 +170,16 @@ impl CodeEditor {
                 .chars()
                 .nth(start.1)
                 .is_some_and(|ch| !ch.is_whitespace());
-        let motion = if change_word { VimMotion::WordEnd } else { motion };
+        let motion = if change_word {
+            VimMotion::WordEnd
+        } else {
+            motion
+        };
 
-        let target = if change_word && self.vim_at_word_end(start) {
+        let target = if motion == VimMotion::WordForward {
+            // Resolved below by `vim_operator_word_forward_end`.
+            start
+        } else if change_word && self.vim_at_word_end(start) {
             // Already on the last character of a word: that character is the
             // first end, so the remaining `count - 1` ends are found from here.
             let remaining = count.max(1) - 1;
@@ -205,19 +212,20 @@ impl CodeEditor {
                 (start.min(end), start.max(end))
             },
             VimMotion::WordForward => {
-                // A `w` motion used with an operator stops at the end of the line
-                // on which its last step starts, rather than crossing a line break.
-                // Earlier steps of a counted motion may cross lines freely.
-                let last_step_start = if count.max(1) > 1 {
-                    self.vim_motion_target(start, motion, count.max(1) - 1, explicit_count)
-                } else {
-                    start
-                };
-                let end = if target > last_step_start && target.0 == last_step_start.0 {
-                    target
-                } else {
-                    (last_step_start.0, self.buffer.line_len(last_step_start.0))
-                };
+                let end = self.vim_operator_word_forward_end(start, count);
+                if end == start && self.buffer.line_len(start.0) == 0 {
+                    // On an empty line Vim's `dw` removes the line, and `cw`
+                    // enters Insert mode without changing anything.
+                    return match operator {
+                        VimOperator::Delete => {
+                            self.handle_vim_line_operator(operator, start.0, start.0, false)
+                        },
+                        VimOperator::Change => {
+                            self.handle_vim_character_operator(operator, start, end, false)
+                        },
+                        VimOperator::Yank => Task::none(),
+                    };
+                }
                 (start.min(end), start.max(end))
             },
             VimMotion::WordBackward | VimMotion::LineStart | VimMotion::FirstNonBlank => {
@@ -259,7 +267,12 @@ impl CodeEditor {
         from_visual: bool,
     ) -> Task<Message> {
         if start == end {
-            return Task::none();
+            if operator != VimOperator::Change {
+                return Task::none();
+            }
+            // Nothing to change: keep the register and just enter Insert mode.
+            let register = self.vim_state.register.clone();
+            return self.apply_vim_operator(operator, start, end, register, from_visual);
         }
         let register = VimRegister {
             text: self.extract_text_range(start, end),
@@ -334,6 +347,18 @@ impl CodeEditor {
         self.end_grouping_if_active();
         if operator == VimOperator::Change {
             self.ensure_grouping_started();
+        }
+
+        if start == end {
+            // An empty range changes nothing, so it gets no undo step.
+            self.cursors.set_single(self.vim_normal_position(start));
+            if operator == VimOperator::Change {
+                self.vim_state.enter_insert_mode();
+            } else {
+                self.vim_state.enter_clean_normal_mode();
+            }
+            self.finish_navigation_operation();
+            return self.scroll_to_cursor();
         }
 
         self.pre_edit_line = start.0.min(end.0);

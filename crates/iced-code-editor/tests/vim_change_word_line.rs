@@ -48,3 +48,41 @@ fn test_vim_editing_cw_dw_cc_match_vim() -> Result<(), Box<dyn std::error::Error
     assert_eq!(changed_line.cursor_position(), (1, 0));
     Ok(())
 }
+
+#[test]
+fn test_vim_editing_dw_cw_on_empty_line() -> Result<(), Box<dyn std::error::Error>> {
+    let mut deleted = CodeEditor::new("one\n\nthree", "txt").with_vim_enabled(true);
+    vim_keys(&mut deleted, "jdw");
+    assert_eq!(deleted.content(), "one\nthree", "keys: jdw");
+
+    let mut changed = CodeEditor::new("one\n\nthree", "txt").with_vim_enabled(true);
+    vim_keys(&mut changed, "jcw");
+    assert_eq!(changed.content(), "one\n\nthree", "keys: jcw");
+    assert_eq!(changed.vim_mode(), Some(VimMode::Insert));
+    assert_eq!(changed.cursor_position(), (1, 0));
+    Ok(())
+}
+
+#[test]
+fn test_vim_editing_dw_at_end_of_buffer() -> Result<(), Box<dyn std::error::Error>> {
+    let mut last_word = CodeEditor::new("one two", "txt").with_vim_enabled(true);
+    vim_keys(&mut last_word, "wdw");
+    assert_eq!(last_word.content(), "one ", "keys: wdw");
+
+    let mut trailing = CodeEditor::new("foo   ", "txt").with_vim_enabled(true);
+    vim_keys(&mut trailing, "3ldw");
+    assert_eq!(trailing.content(), "foo", "keys: 3ldw");
+    Ok(())
+}
+
+#[test]
+fn test_vim_editing_cc_on_blank_line_adds_no_undo_step() -> Result<(), Box<dyn std::error::Error>> {
+    // The only undo step should be the `x`, so one undo restores the text.
+    let mut editor = CodeEditor::new("one\n\nthree", "txt").with_vim_enabled(true);
+    vim_keys(&mut editor, "xjcc");
+    assert_eq!(editor.content(), "ne\n\nthree");
+    assert_eq!(editor.vim_mode(), Some(VimMode::Insert));
+    let _ = editor.update(&Message::Undo);
+    assert_eq!(editor.content(), "one\n\nthree");
+    Ok(())
+}
