@@ -4,6 +4,21 @@ use iced::Task;
 
 use crate::canvas_editor::{CodeEditor, Message};
 
+/// Converts CRLF line endings to LF.
+///
+/// Text pasted from Windows applications or committed by an IME can carry
+/// `\r\n`, which would otherwise leave a literal `\r` at the end of each line.
+/// A lone `\r` is left alone, because the buffer stores it as an ordinary
+/// character, and turning it into a line break would split that line when
+/// it is pasted back.
+pub(crate) fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 impl CodeEditor {
     /// Cuts all selected ranges to the clipboard as a single undoable edit.
     pub(crate) fn handle_cut_msg(&mut self) -> Task<Message> {
@@ -62,16 +77,39 @@ impl CodeEditor {
             // multi-cursor path's per-cursor commands (and any selection
             // deletions it performs first) into one composite, so a single
             // undo restores every cursor's paste instead of just the last.
+            let text = normalize_newlines(text);
             let multi = self.cursors.len() > 1;
             if multi {
                 self.ensure_grouping_started();
             }
-            self.paste_text(text);
+            self.paste_text(&text);
             if multi {
                 self.end_grouping_if_active();
             }
             self.finish_edit_operation();
             self.scroll_to_cursor()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::normalize_newlines;
+
+    #[test]
+    fn test_normalize_newlines_converts_crlf() {
+        assert_eq!(normalize_newlines("a\r\nb\r\n"), "a\nb\n");
+    }
+
+    #[test]
+    fn test_normalize_newlines_keeps_lone_cr() {
+        assert_eq!(normalize_newlines("a\rb\r\nc"), "a\rb\nc");
+    }
+
+    #[test]
+    fn test_normalize_newlines_borrows_without_crlf() {
+        assert!(matches!(normalize_newlines("a\nb\rc"), Cow::Borrowed(_)));
     }
 }
