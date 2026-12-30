@@ -4,13 +4,19 @@ use iced::Task;
 
 use crate::canvas_editor::{CodeEditor, Message};
 
-/// Converts CRLF and lone CR line endings to LF.
+/// Converts CRLF line endings to LF.
 ///
 /// Text pasted from Windows applications or committed by an IME can carry
-/// `\r`, which would otherwise be inserted into the buffer as a literal
-/// character and shift columns.
-pub(crate) fn normalize_newlines(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
+/// `\r\n`, which would otherwise leave a literal `\r` at the end of each line.
+/// A lone `\r` is left alone, because the buffer stores it as an ordinary
+/// character, and turning it into a line break would split that line when
+/// it is pasted back.
+pub(crate) fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 impl CodeEditor {
