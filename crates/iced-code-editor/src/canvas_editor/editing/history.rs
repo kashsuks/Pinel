@@ -216,12 +216,6 @@ impl CommandHistory {
     pub fn push(&self, command: Box<dyn Command>) {
         let mut inner = self.lock_inner();
 
-        // If we're building a composite, add to it
-        if let Some(ref mut group) = inner.current_group {
-            group.add(command);
-            return;
-        }
-
         // The save point may sit ahead of the current position (the user
         // undid past it). Pushing a new command here clears the redo stack,
         // permanently discarding the path back to that saved state, so the
@@ -233,8 +227,15 @@ impl CommandHistory {
             inner.save_point = None;
         }
 
-        // Clear redo stack when new command is added
+        // Clear redo stack when a new command is added, even while grouping:
+        // the new edit diverges from the undone future as soon as it happens
         inner.redo_stack.clear();
+
+        // If we're building a composite, add to it
+        if let Some(ref mut group) = inner.current_group {
+            group.add(command);
+            return;
+        }
 
         // Add to undo stack
         inner.undo_stack.push_back(command);
@@ -885,6 +886,28 @@ mod tests {
 
         assert_eq!(buffer.line(0), "helloB");
         assert!(history.is_modified());
+    }
+
+    #[test]
+    fn test_push_while_grouping_clears_redo() {
+        let mut buffer = TextBuffer::new("hello");
+        let mut cursor = (0, 5);
+        let history = CommandHistory::new(10);
+
+        let mut cmd_a = InsertCharCommand::new(0, 5, 'A', cursor);
+        cmd_a.execute(&mut buffer, &mut cursor);
+        history.push(Box::new(cmd_a));
+        history.undo(&mut buffer, &mut cursor);
+        assert!(history.can_redo());
+
+        history.begin_group();
+        let mut cmd_b = InsertCharCommand::new(0, 5, 'B', cursor);
+        cmd_b.execute(&mut buffer, &mut cursor);
+        history.push(Box::new(cmd_b));
+
+        assert!(!history.can_redo());
+        assert!(!history.redo(&mut buffer, &mut cursor));
+        assert_eq!(buffer.line(0), "helloB");
     }
 
     #[test]
