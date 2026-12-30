@@ -273,7 +273,8 @@ impl CodeEditor {
     }
 
     /// Returns the index in `chars` of the next word start after `start`, or
-    /// `chars.len()` when no later word exists.
+    /// `chars.len()` when no later word exists. An empty line counts as a word
+    /// in Vim, so the scan stops on it.
     fn vim_word_forward_index(chars: &[((usize, usize), char)], start: (usize, usize)) -> usize {
         let mut index = chars.partition_point(|(position, _)| *position < start);
         if index < chars.len() && chars[index].0 == start {
@@ -282,8 +283,16 @@ impl CodeEditor {
                 while index < chars.len() && vim_char_class(chars[index].1) == current_class {
                     index += 1;
                 }
+            } else {
+                // Step past the blank under the cursor, which may itself be the
+                // synthetic line break of an empty line.
+                index += 1;
             }
             while index < chars.len() && vim_char_class(chars[index].1) == VimCharClass::Space {
+                // A synthetic line break at column 0 marks an empty line.
+                if chars[index].1 == '\n' && chars[index].0 .1 == 0 {
+                    break;
+                }
                 index += 1;
             }
         }
@@ -313,6 +322,11 @@ impl CodeEditor {
         let index = Self::vim_word_forward_index(&chars, last_step_start);
         match chars.get(index) {
             Some(&(target, _)) if target.0 == last_step_start.0 && target > last_step_start => {
+                target
+            },
+            // A counted motion that ends on an empty line continues into the
+            // next line, as Vim does, so the operator covers that line break.
+            Some(&(target, _)) if count > 1 && self.buffer.line_len(last_step_start.0) == 0 => {
                 target
             },
             _ => (last_step_start.0, self.buffer.line_len(last_step_start.0)),

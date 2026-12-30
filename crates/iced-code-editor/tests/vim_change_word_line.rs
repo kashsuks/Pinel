@@ -32,6 +32,11 @@ fn test_vim_editing_cw_dw_cc_match_vim() -> Result<(), Box<dyn std::error::Error
         let mut counted = CodeEditor::new("one\n    two three", "txt").with_vim_enabled(true);
         vim_keys(&mut counted, keys);
         assert_eq!(counted.content(), "three", "keys: {keys}");
+
+        // An empty line counts as a word in Vim, so the count stops on it first.
+        let mut blank = CodeEditor::new("one\n\ntwo three", "txt").with_vim_enabled(true);
+        vim_keys(&mut blank, keys);
+        assert_eq!(blank.content(), "two three", "empty line, keys: {keys}");
     }
 
     // `dw` on the last word of a line keeps the line break and indentation of the next line.
