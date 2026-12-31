@@ -756,13 +756,13 @@ impl App {
             return None;
         }
         let tab = self.active_tab.and_then(|idx| self.tabs.get(idx))?;
-        if !matches!(tab.kind, TabKind::Editor { .. }) {
+        let TabKind::Editor { code_editor, .. } = &tab.kind else {
             return None;
-        }
+        };
 
         let root = self.file_tree.as_ref().map(|tree| tree.root.as_path());
         let path_crumbs = crate::features::breadcrumbs::path_segments(&tab.path, root);
-        let cursor_line = u32::try_from(self.cursor_line.saturating_sub(1)).unwrap_or(u32::MAX);
+        let cursor_line = u32::try_from(code_editor.cursor_position().0).unwrap_or(u32::MAX);
         let symbol_crumbs = self
             .document_symbols
             .get(&crate::features::lsp::document_uri(&tab.path))
