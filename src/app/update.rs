@@ -936,16 +936,18 @@ impl App {
                 if let Some(idx) = self.active_tab {
                     let mut mapped_task: Option<iced::Task<Message>> = None;
                     let mut lsp_path: Option<PathBuf> = None;
-                    let mut lsp_content: Option<String> = None;
                     let mut cursor_sync: Option<(EditorMessage, String, String)> = None;
-                    let mut autocomplete_refresh: Option<(EditorMessage, String, PathBuf)> = None;
-                    let manual_cursor_update: Option<(usize, usize)> = None;
+                    let mut autocomplete_refresh: Option<(
+                        EditorMessage,
+                        String,
+                        PathBuf,
+                        (usize, usize),
+                    )> = None;
                     let mut hover_candidate: Option<(
                         PathBuf,
                         iced_code_editor::LspPosition,
                         iced::Point,
                     )> = None;
-                    let _cursor_line_before = self.cursor_line;
 
                     if let Some(tab) = self.tabs.get_mut(idx) {
                         if let TabKind::Editor {
@@ -971,12 +973,8 @@ impl App {
                                     }
                                     let after = code_editor.content();
                                     buffer.set_text(&after);
-                                    let (line_idx, col_idx) = code_editor.cursor_position();
-                                    self.cursor_line = line_idx + 1;
-                                    self.cursor_col = col_idx + 1;
                                     self.autocomplete.cancel();
                                     lsp_path = Some(tab.path.clone());
-                                    lsp_content = Some(after);
                                     mapped_task = Some(iced::Task::none());
                                 }
                             }
@@ -987,13 +985,7 @@ impl App {
                                 && matches!(event, EditorMessage::Enter)
                             {
                                 if let Some(selected) = self.lsp_overlay.selected_item() {
-                                    let content = code_editor.content();
-                                    let line = content
-                                        .lines()
-                                        .nth(self.cursor_line.saturating_sub(1))
-                                        .unwrap_or("");
-                                    let prefix = word_prefix_before(line, self.cursor_col);
-                                    let prefix_len = prefix.chars().count();
+                                    let prefix_len = completion_prefix(code_editor).chars().count();
                                     for _ in 0..prefix_len {
                                         let _ = code_editor.update(&EditorMessage::Backspace);
                                     }
@@ -1003,13 +995,9 @@ impl App {
                                     }
                                     let after = code_editor.content();
                                     buffer.set_text(&after);
-                                    let (line_idx, col_idx) = code_editor.cursor_position();
-                                    self.cursor_line = line_idx + 1;
-                                    self.cursor_col = col_idx + 1;
                                     self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                                     self.autocomplete.cancel();
                                     lsp_path = Some(tab.path.clone());
-                                    lsp_content = Some(after);
                                     mapped_task = Some(iced::Task::none());
                                 }
                             }
@@ -1022,11 +1010,14 @@ impl App {
                                 let after = code_editor.content();
                                 buffer.set_text(&after);
                                 lsp_path = Some(tab.path.clone());
-                                lsp_content = Some(after.clone());
                                 cursor_sync = Some((event.clone(), before.clone(), after.clone()));
                                 if !self.lsp_enabled {
-                                    autocomplete_refresh =
-                                        Some((event.clone(), after.clone(), tab.path.clone()));
+                                    autocomplete_refresh = Some((
+                                        event.clone(),
+                                        after.clone(),
+                                        tab.path.clone(),
+                                        code_editor.cursor_position(),
+                                    ));
                                 }
                                 if let EditorMessage::MouseHover(point) = event {
                                     if self.lsp_enabled {
@@ -1045,9 +1036,7 @@ impl App {
                         }
                     }
 
-                    if let Some((ref event, ref before, ref after)) = cursor_sync {
-                        self.sync_cursor_from_editor_event(event, before, after);
-
+                    if let Some((_, ref before, ref after)) = cursor_sync {
                         if before != after {
                             self.queue_autosave_for_active_tab();
                             self.schedule_symbol_refresh(super::SYMBOL_REFRESH_DELAY);
@@ -1059,23 +1048,10 @@ impl App {
                             self.lsp_overlay.clear_hover();
                         }
                     }
-                    // For mouse events, read cursor position directly from editor
                     if matches!(
                         cursor_sync.as_ref().map(|(e, _, _)| e),
                         Some(EditorMessage::MouseClick(_)) | Some(EditorMessage::MouseDrag(_))
                     ) {
-                        if let Some(idx2) = self.active_tab {
-                            if let Some(tab) = self.tabs.get(idx2) {
-                                if let TabKind::Editor {
-                                    ref code_editor, ..
-                                } = tab.kind
-                                {
-                                    let (line, col) = code_editor.cursor_position();
-                                    self.cursor_line = line + 1;
-                                    self.cursor_col = col + 1;
-                                }
-                            }
-                        }
                         // Dismiss overlays on click
                         self.lsp_overlay = iced_code_editor::LspOverlayState::new();
                         self.pending_hover_request = None;
@@ -1106,24 +1082,8 @@ impl App {
                             self.lsp_overlay.clear_hover();
                         }
                     }
-                    if let Some((event, after, path)) = autocomplete_refresh {
-                        self.refresh_autocomplete_for_event(&event, &after, &path);
-                    }
-                    if let Some((line, col)) = manual_cursor_update {
-                        if let Some(content) = lsp_content.as_ref() {
-                            let line_count = content.lines().count().max(1);
-                            let clamped_line = line.clamp(1, line_count);
-                            let line_len = content
-                                .lines()
-                                .nth(clamped_line.saturating_sub(1))
-                                .map(|l| l.chars().count())
-                                .unwrap_or(0);
-                            self.cursor_line = clamped_line;
-                            self.cursor_col = col.clamp(1, line_len + 1);
-                        } else {
-                            self.cursor_line = line;
-                            self.cursor_col = col;
-                        }
+                    if let Some((event, after, path, cursor)) = autocomplete_refresh {
+                        self.refresh_autocomplete_for_event(&event, &after, &path, cursor);
                     }
 
                     if let Some(path) = lsp_path {
@@ -1197,13 +1157,8 @@ impl App {
                                         ..
                                     } = tab.kind
                                     {
-                                        let content = code_editor.content();
-                                        let line_text = content
-                                            .lines()
-                                            .nth(self.cursor_line.saturating_sub(1))
-                                            .unwrap_or("");
-                                        let prefix = word_prefix_before(line_text, self.cursor_col);
-                                        let prefix_len = prefix.chars().count();
+                                        let prefix_len =
+                                            completion_prefix(code_editor).chars().count();
 
                                         // Delete prefix
                                         for _ in 0..prefix_len {
@@ -1215,10 +1170,6 @@ impl App {
                                                 .update(&EditorMessage::CharacterInput(ch));
                                         }
                                         buffer.set_text(&code_editor.content());
-
-                                        let (line_idx, col_idx) = code_editor.cursor_position();
-                                        self.cursor_line = line_idx + 1;
-                                        self.cursor_col = col_idx + 1;
                                     }
                                 }
                             }
@@ -1553,8 +1504,6 @@ impl App {
                 }
 
                 self.active_tab = Some(self.tabs.len() - 1);
-                self.cursor_line = 1;
-                self.cursor_col = 1;
                 self.autocomplete.cancel();
 
                 if self.pending_active_tab_path.as_deref() == Some(opened_path.as_path()) {
@@ -3233,15 +3182,13 @@ impl App {
                             self.find_replace.replace_next(&mut text);
                             let task = code_editor.replace_content(&text);
                             buffer.set_text(&text);
-                            edited = Some((task, code_editor.cursor_position()));
+                            edited = Some(task);
                         }
                     }
                 }
                 self.vim_refresh_cursor_style();
                 match edited {
-                    Some((task, (line, col))) => {
-                        self.cursor_line = line + 1;
-                        self.cursor_col = col + 1;
+                    Some(task) => {
                         self.queue_autosave_for_active_tab();
                         self.schedule_symbol_refresh(super::SYMBOL_REFRESH_DELAY);
                         task.map(Message::CodeEditorEvent)
@@ -3266,15 +3213,13 @@ impl App {
                             self.find_replace.replace_all(&mut text);
                             let task = code_editor.replace_content(&text);
                             buffer.set_text(&text);
-                            edited = Some((task, code_editor.cursor_position()));
+                            edited = Some(task);
                         }
                     }
                 }
                 self.vim_refresh_cursor_style();
                 match edited {
-                    Some((task, (line, col))) => {
-                        self.cursor_line = line + 1;
-                        self.cursor_col = col + 1;
+                    Some(task) => {
                         self.queue_autosave_for_active_tab();
                         self.schedule_symbol_refresh(super::SYMBOL_REFRESH_DELAY);
                         task.map(Message::CodeEditorEvent)
@@ -3663,8 +3608,6 @@ impl App {
                     disk_conflict: Default::default(),
                 });
                 self.active_tab = Some(self.tabs.len() - 1);
-                self.cursor_line = 1;
-                self.cursor_col = 1;
                 self.autocomplete.cancel();
                 self.vim_refresh_cursor_style();
                 iced::Task::none()
@@ -3985,12 +3928,7 @@ impl App {
                                             ref code_editor, ..
                                         } = tab.kind
                                         {
-                                            let content = code_editor.content();
-                                            let line = content
-                                                .lines()
-                                                .nth(self.cursor_line.saturating_sub(1))
-                                                .unwrap_or("");
-                                            word_prefix_before(line, self.cursor_col)
+                                            completion_prefix(code_editor)
                                         } else {
                                             String::new()
                                         }
@@ -4382,6 +4320,7 @@ impl App {
         event: &EditorMessage,
         content: &str,
         path: &std::path::Path,
+        cursor: (usize, usize),
     ) {
         if self.lsp_enabled {
             self.autocomplete.cancel();
@@ -4412,7 +4351,7 @@ impl App {
         }
 
         if should_trigger {
-            let cursor_idx = Self::position_to_index(content, self.cursor_line, self.cursor_col);
+            let cursor_idx = Self::position_to_index(content, cursor.0 + 1, cursor.1 + 1);
             let lang = path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -4423,104 +4362,6 @@ impl App {
                 self.autocomplete.cancel();
             }
         }
-    }
-
-    fn sync_cursor_from_editor_event(&mut self, event: &EditorMessage, _before: &str, after: &str) {
-        let line_count = after.lines().count().max(1);
-        self.cursor_line = self.cursor_line.clamp(1, line_count);
-        let current_len = after
-            .lines()
-            .nth(self.cursor_line.saturating_sub(1))
-            .map(|line| line.chars().count())
-            .unwrap_or(0);
-        let max_col = current_len + 1;
-        self.cursor_col = self.cursor_col.clamp(1, max_col);
-
-        match event {
-            EditorMessage::CharacterInput(ch) => {
-                if *ch == '\n' {
-                    self.cursor_line = (self.cursor_line + 1).min(line_count);
-                    self.cursor_col = 1;
-                } else {
-                    self.cursor_col += 1;
-                }
-            },
-            EditorMessage::Backspace => {
-                if self.cursor_col > 1 {
-                    self.cursor_col -= 1;
-                } else if self.cursor_line > 1 {
-                    self.cursor_line -= 1;
-                    let prev_len = after
-                        .lines()
-                        .nth(self.cursor_line.saturating_sub(1))
-                        .map(|line| line.chars().count())
-                        .unwrap_or(0);
-                    self.cursor_col = prev_len + 1;
-                }
-            },
-            EditorMessage::Enter => {
-                self.cursor_line = (self.cursor_line + 1).min(line_count);
-                self.cursor_col = 1;
-            },
-            EditorMessage::Tab => {
-                // advance by the configured tab size
-                // the library inserted the actual chars
-                self.cursor_col += self.editor_preferences.tab_size.max(1);
-            },
-            EditorMessage::ArrowKey(direction, _) => match direction {
-                iced_code_editor::ArrowDirection::Left => {
-                    if self.cursor_col > 1 {
-                        self.cursor_col -= 1;
-                    }
-                },
-                iced_code_editor::ArrowDirection::Right => {
-                    self.cursor_col += 1;
-                },
-                iced_code_editor::ArrowDirection::Up => {
-                    if self.cursor_line > 1 {
-                        self.cursor_line -= 1;
-                    }
-                },
-                iced_code_editor::ArrowDirection::Down => {
-                    self.cursor_line = (self.cursor_line + 1).min(line_count);
-                },
-            },
-            EditorMessage::Home(_) => self.cursor_col = 1,
-            EditorMessage::End(_) => {
-                let len = after
-                    .lines()
-                    .nth(self.cursor_line.saturating_sub(1))
-                    .map(|line| line.chars().count())
-                    .unwrap_or(0);
-                self.cursor_col = len + 1;
-            },
-            EditorMessage::CtrlHome => {
-                self.cursor_line = 1;
-                self.cursor_col = 1;
-            },
-            EditorMessage::CtrlEnd => {
-                self.cursor_line = line_count;
-                let len = after
-                    .lines()
-                    .nth(self.cursor_line.saturating_sub(1))
-                    .map(|line| line.chars().count())
-                    .unwrap_or(0);
-                self.cursor_col = len + 1;
-            },
-            EditorMessage::MouseClick(_) | EditorMessage::MouseDrag(_) => {
-                // Handled separately below via read_cursor_from_editor
-            },
-            _ => {},
-        }
-
-        let line_count = after.lines().count().max(1);
-        self.cursor_line = self.cursor_line.clamp(1, line_count);
-        let current_len = after
-            .lines()
-            .nth(self.cursor_line.saturating_sub(1))
-            .map(|line| line.chars().count())
-            .unwrap_or(0);
-        self.cursor_col = self.cursor_col.clamp(1, current_len + 1);
     }
 
     fn position_to_index(text: &str, line: usize, col: usize) -> usize {
@@ -4590,6 +4431,13 @@ fn presence_details(file_name: Option<&str>) -> (String, &'static str) {
         },
         None => ("Idle".to_string(), "pinel"),
     }
+}
+
+fn completion_prefix(code_editor: &CodeEditor) -> String {
+    let (line, col) = code_editor.cursor_position();
+    let content = code_editor.content();
+    let line_text = content.lines().nth(line).unwrap_or("");
+    word_prefix_before(line_text, col + 1)
 }
 
 /// Returns the identifier-like word (alphanumeric or `_`) that ends right
@@ -5083,6 +4931,22 @@ mod tests {
     #[test]
     fn test_word_prefix_before_char_count_for_backspace() {
         assert_eq!(word_prefix_before("let café", 9).chars().count(), 4);
+    }
+
+    #[test]
+    fn test_completion_prefix_reads_indented_cursor() {
+        let mut editor = CodeEditor::new("def f():\n    fo", "py");
+        let _ = editor.set_cursor(1, 6);
+        assert_eq!(completion_prefix(&editor), "fo");
+    }
+
+    #[test]
+    fn test_completion_prefix_follows_cursor_to_other_line() {
+        let mut editor = CodeEditor::new("alpha\nbeta gam", "py");
+        let _ = editor.set_cursor(0, 3);
+        assert_eq!(completion_prefix(&editor), "alp");
+        let _ = editor.set_cursor(1, 8);
+        assert_eq!(completion_prefix(&editor), "gam");
     }
 
     #[test]

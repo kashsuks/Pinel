@@ -248,9 +248,6 @@ pub struct App {
     tabs: Vec<Tab>,
     active_tab: Option<usize>,
 
-    cursor_line: usize,
-    cursor_col: usize,
-
     file_tree: Option<FileTree>,
 
     remote: Option<crate::features::remote::RemoteWorkspace>,
@@ -614,8 +611,6 @@ impl Default for App {
         let mut app = Self {
             tabs: Vec::new(),
             active_tab: None,
-            cursor_line: 1,
-            cursor_col: 1,
             file_tree: None,
             remote: None,
             remote_picker: crate::features::remote::RemotePicker::default(),
@@ -1715,9 +1710,6 @@ impl App {
             crate::features::definition::utf16_col_to_char_col(&line_text, position.character);
 
         let task = code_editor.set_cursor(line, col);
-        let (line, col) = code_editor.cursor_position();
-        self.cursor_line = line + 1;
-        self.cursor_col = col + 1;
         task.map(Message::CodeEditorEvent)
     }
 
