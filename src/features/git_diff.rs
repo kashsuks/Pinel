@@ -183,11 +183,13 @@ pub fn parse_diff(output: &str) -> Vec<FileDiff> {
 /// Merges are shown against their first parent, since the combined diff
 /// git prints by default has no single before and after.
 pub fn load_commit_diff(root: Option<&Path>, hash: &str) -> Vec<FileDiff> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::features::git::git_command(root);
     cmd.args([
         "-c",
         "core.quotepath=false",
         "show",
+        "--no-show-signature",
+        "--no-textconv",
         "--format=",
         "--patch",
         "--no-color",
@@ -197,9 +199,6 @@ pub fn load_commit_diff(root: Option<&Path>, hash: &str) -> Vec<FileDiff> {
         "--first-parent",
     ])
     .arg(hash);
-    if let Some(dir) = root {
-        cmd.current_dir(dir);
-    }
 
     match cmd.output() {
         Ok(out) if out.status.success() => parse_diff(&String::from_utf8_lossy(&out.stdout)),

@@ -219,6 +219,27 @@ impl RefreshGuard {
     }
 }
 
+const SAFE_CONFIG: [&str; 7] = [
+    "core.fsmonitor=false",
+    "core.hooksPath=/dev/null",
+    "log.showSignature=false",
+    "gpg.program=gpg",
+    "gpg.openpgp.program=gpg",
+    "gpg.x509.program=gpgsm",
+    "gpg.ssh.program=ssh-keygen",
+];
+
+pub(crate) fn git_command(root: Option<&Path>) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    for setting in SAFE_CONFIG {
+        cmd.arg("-c").arg(setting);
+    }
+    if let Some(dir) = root {
+        cmd.current_dir(dir);
+    }
+    cmd
+}
+
 /// The `git status` invocation behind [`load_status`].
 ///
 /// `--no-optional-locks` keeps a background refresh from taking the index
@@ -226,15 +247,12 @@ impl RefreshGuard {
 /// `--untracked-files=normal` is spelled out so a `status.showUntrackedFiles
 /// = all` setting cannot turn one untracked folder into thousands of rows.
 fn status_command(root: Option<&Path>) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = git_command(root);
     cmd.arg("--no-optional-locks")
         .arg("status")
         .arg("--porcelain=v1")
         .arg("-z")
         .arg("--untracked-files=normal");
-    if let Some(dir) = root {
-        cmd.current_dir(dir);
-    }
     cmd
 }
 
@@ -242,15 +260,15 @@ fn status_command(root: Option<&Path>) -> std::process::Command {
 fn load_status(root: Option<&Path>) -> (Option<PathBuf>, Vec<FileChange>) {
     match status_command(root).output() {
         Ok(out) if out.status.success() && !out.stdout.is_empty() => {
-            let mut command = std::process::Command::new("git");
-            command.args(["rev-parse", "--show-toplevel"]);
-            if let Some(dir) = root {
-                command.current_dir(dir);
-            }
-            let repo = command.output().ok().filter(|out| out.status.success()).map(|out| {
-                let path = String::from_utf8_lossy(&out.stdout);
-                PathBuf::from(path.strip_suffix('\n').unwrap_or(&path))
-            });
+            let repo = git_command(root)
+                .args(["rev-parse", "--show-toplevel"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .map(|out| {
+                    let path = String::from_utf8_lossy(&out.stdout);
+                    PathBuf::from(path.strip_suffix('\n').unwrap_or(&path))
+                });
             (repo, parse_status(&out.stdout))
         },
         _ => (None, Vec::new()),
@@ -310,8 +328,8 @@ fn parse_short_hash(success: bool, stdout: &[u8]) -> Option<String> {
 /// A git command run in `root` without taking optional locks, so a
 /// background read never makes the user's own git commands fail.
 fn git_command_in(root: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    cmd.arg("--no-optional-locks").current_dir(root);
+    let mut cmd = git_command(Some(root));
+    cmd.arg("--no-optional-locks");
     cmd
 }
 
@@ -518,8 +536,10 @@ pub fn load_history(root: Option<&Path>, skip: usize, limit: usize) -> Vec<Commi
         RECORD
     );
 
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = git_command(root);
     cmd.arg("log")
+        .arg("--no-show-signature")
+        .arg("--no-textconv")
         .arg("--branches")
         .arg("--remotes")
         .arg("--tags")
@@ -528,9 +548,6 @@ pub fn load_history(root: Option<&Path>, skip: usize, limit: usize) -> Vec<Commi
         .arg(format!("--skip={skip}"))
         .arg(format!("--max-count={limit}"))
         .arg(format);
-    if let Some(dir) = root {
-        cmd.current_dir(dir);
-    }
 
     match cmd.output() {
         Ok(out) if out.status.success() => parse_log(&out.stdout),
@@ -802,16 +819,38 @@ mod tests {
         assert!(parse_log(b"").is_empty());
     }
 
+    fn arg_position(cmd: &std::process::Command, arg: &str) -> Option<usize> {
+        cmd.get_args().position(|a| a == arg)
+    }
+
     #[test]
-    fn test_status_command_avoids_the_index_lock() {
+    fn test_status_command_avoids_the_index_lock() -> Result<(), Box<dyn std::error::Error>> {
         let cmd = status_command(None);
-        let args: Vec<_> = cmd.get_args().collect();
         // a global option, so it has to come before the subcommand
-        assert_eq!(
-            args.first(),
-            Some(&std::ffi::OsStr::new("--no-optional-locks"))
-        );
-        assert!(args.contains(&std::ffi::OsStr::new("status")));
+        let lock = arg_position(&cmd, "--no-optional-locks").ok_or("no --no-optional-locks")?;
+        let status = arg_position(&cmd, "status").ok_or("no status subcommand")?;
+        assert!(lock < status);
+        Ok(())
+    }
+
+    #[test]
+    fn test_git_command_pins_every_safe_setting_before_the_subcommand(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new("/some/repo");
+        for cmd in [
+            status_command(Some(root)),
+            symbolic_ref_command(root),
+            short_head_command(root),
+        ] {
+            let args: Vec<_> = cmd.get_args().collect();
+            for setting in SAFE_CONFIG {
+                let at = args.iter().position(|a| *a == setting).ok_or(setting)?;
+                assert!(at > 0 && args[at - 1] == "-c");
+                assert!(at < args.len() - 1);
+            }
+            assert_eq!(cmd.get_current_dir(), Some(root));
+        }
+        Ok(())
     }
 
     #[test]
@@ -937,12 +976,13 @@ mod tests {
     #[test]
     fn test_symbolic_ref_command_avoids_the_index_lock() -> Result<(), Box<dyn std::error::Error>> {
         let root = Path::new("/some/repo");
-        for cmd in [symbolic_ref_command(root), short_head_command(root)] {
-            let args: Vec<_> = cmd.get_args().collect();
-            assert_eq!(
-                args.first(),
-                Some(&std::ffi::OsStr::new("--no-optional-locks"))
-            );
+        for (cmd, subcommand) in [
+            (symbolic_ref_command(root), "symbolic-ref"),
+            (short_head_command(root), "rev-parse"),
+        ] {
+            let lock = arg_position(&cmd, "--no-optional-locks").ok_or("no --no-optional-locks")?;
+            let sub = arg_position(&cmd, subcommand).ok_or(subcommand)?;
+            assert!(lock < sub);
             assert_eq!(cmd.get_current_dir(), Some(root));
         }
         Ok(())
@@ -976,6 +1016,41 @@ mod tests {
         }
 
         assert_eq!(load_branch(dir.path()), Some("main".to_string()));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_load_status_ignores_planted_fsmonitor() -> Result<(), Box<dyn std::error::Error>> {
+        if !git_available() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("fsmonitor-ran");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()?;
+        if !status.success() {
+            return Err("`git init` failed".into());
+        }
+        let planted = format!("touch '{}'; exit 1", marker.display());
+        let status = std::process::Command::new("git")
+            .args(["config", "core.fsmonitor", &planted])
+            .current_dir(dir.path())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .status()?;
+        if !status.success() {
+            return Err("`git config` failed".into());
+        }
+        std::fs::write(dir.path().join("file.txt"), "")?;
+
+        load_status(Some(dir.path()));
+        load_branch(dir.path());
+        assert!(!marker.exists(), "git ran the repository's core.fsmonitor");
         Ok(())
     }
 }

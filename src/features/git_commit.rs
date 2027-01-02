@@ -3,6 +3,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::features::git::git_command;
+
 /// Separates the fields within the record `git show` prints.
 const FIELD: char = '\u{1f}';
 /// Ends the record, so the stat summary after it can be told apart.
@@ -133,14 +135,6 @@ pub fn parse_commit_detail(output: &[u8]) -> Option<CommitDetail> {
     })
 }
 
-fn git_command(root: Option<&Path>) -> std::process::Command {
-    let mut cmd = std::process::Command::new("git");
-    if let Some(dir) = root {
-        cmd.current_dir(dir);
-    }
-    cmd
-}
-
 /// The URL of the `origin` remote, if there is one.
 fn load_remote_url(root: Option<&Path>) -> Option<String> {
     let out = git_command(root).args(["remote", "get-url", "origin"]).output().ok()?;
@@ -155,7 +149,13 @@ fn load_remote_url(root: Option<&Path>) -> Option<String> {
 /// there is no repository or git does not know the commit.
 pub fn load_commit_detail(root: Option<&Path>, hash: &str) -> Option<CommitDetail> {
     let out = git_command(root)
-        .args(["show", "-m", "--first-parent", "--shortstat"])
+        .args([
+            "show",
+            "--no-show-signature",
+            "--no-textconv",
+            "--no-ext-diff",
+        ])
+        .args(["-m", "--first-parent", "--shortstat"])
         .arg("--date=format-local:%B %e, %Y at %l:%M %p")
         .arg("--format=%H%x1f%an%x1f%ae%x1f%at%x1f%ad%x1f%s%x1f%b%x1e")
         .arg(hash)
